@@ -3,7 +3,7 @@
 use super::borders::{Even, PARTS, on_surface, steps};
 use super::flat::{Flat, angle, turned};
 use super::joint::{Face, Faces, Laid, Reach};
-use super::near::{Near, leaves};
+use super::near::{Near, SUNK, leaves};
 use super::shares::{square_to, unit};
 use super::spline::{DEGREE, Spline};
 use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
@@ -18,6 +18,8 @@ const TILT: f64 = 0.0175;
 /// curvature changes suddenly.
 const FINEST: [f64; 2] = [0.01, 0.07];
 const AT_EDGE: [f64; 2] = [0.01, 0.17];
+/// So near to a corner of a lid within the rim its normal says nothing, as a share of its sides.
+const AT_RIM: f64 = 0.2;
 /// At so many places in each direction, less one
 const CHECKS: usize = 12;
 
@@ -214,9 +216,13 @@ impl<'a> Fit<'a> {
         let place = |k: usize| (k as f64 + 0.03) / (CHECKS as f64 + 0.06);
         (0..=CHECKS).flat_map(|i| (0..=CHECKS).map(move |j| [i, j])).all(|at| {
             let (p, normal) = net.place([&self.splines[u][0], &self.splines[v][1]], at.map(place));
-            if in_zone && self.near.to_zones(p).0 < 0.0 {
+            let above = self.near.to_zones(p).0;
+            if in_zone && above < 0.0 {
                 return true;
             }
+            // Where it goes into a side of a zone at a slight angle, nobody sees how slight.
+            let is_covered = in_zone && above < SUNK * self.near.thinnest;
+            let tilt = if is_covered { 1.0 } else { tilt };
             let way = reach.normal(p);
             reach.outside(p).abs() < most_off * self.near.thinnest
                 && length(cross(normal, way)) < tilt
@@ -312,7 +318,7 @@ impl Laid<'_> {
             ));
         }
         if let Some(part) = rim.first() {
-            self.close(&mut of, &fit.splines[fine[*part]][0]);
+            self.close(&mut of, &fit.splines[fine[*part]][0])?;
         }
         Some(of)
     }
@@ -371,8 +377,8 @@ impl Laid<'_> {
         Some(points)
     }
 
-    /// Closes the joint inside of its zone, with a face for each two parts of the rim and the middle between them.
-    fn close(&self, of: &mut Faces, along: &Spline) {
+    /// Closes the joint inside of its zone, with a face for each two parts of the rim and the middle between them. `None` if one of them folds
+    fn close(&self, of: &mut Faces, along: &Spline) -> Option<()> {
         let rim = &self.borders.rim;
         let starts = rim.iter().map(|(n, _)| of.edges[*n][0]);
         let middle = scale(starts.fold([0.0; 3], add), 1.0 / rim.len() as f64);
@@ -412,13 +418,26 @@ impl Laid<'_> {
                 (poles[i], poles[(m - 1) * m + i]) = (left[i], right[i]);
             }
             // The other way around, so that it looks into the zone
-            let poles = (0..m * m).map(|k| poles[(k % m) * m + k / m]).collect();
+            let net = Net {
+                count: [m, m],
+                poles: (0..m * m).map(|k| poles[(k % m) * m + k / m]).collect(),
+            };
+            // Two corners lie within the rim, where the sides go straight on.
+            let is_at_rim = |[s, t]: &[f64; 2]| (s + 1.0 - t).min(1.0 - s + t) < AT_RIM;
+            let places = along.at.iter().flat_map(|s| along.at.iter().map(move |t| [*s, *t]));
+            let normals = places.filter(|at| !is_at_rim(at)).map(|at| net.place([along; 2], at).1);
+            let normals: Vec<Vec3> = normals.collect();
+            let mean = normals.iter().fold([0.0; 3], |sum, normal| add(sum, *normal));
+            if normals.iter().any(|normal| dot(*normal, mean) <= 0.0) {
+                return None;
+            }
             of.faces.push(Face {
                 count: [m, m],
-                poles,
+                poles: net.poles,
                 sides: [(start, false), (end, true), (b, false), (a, false)],
             });
         }
+        Some(())
     }
 }
 
@@ -565,6 +584,42 @@ mod tests {
             let near = Near::new(&shape, &zones, joint.middle, 9.0, SUNK, 1.0);
             let of = joint.faces(&near).unwrap();
             check_closed(&of);
+        }
+    }
+
+    /// Another strut that lies right below the surface of the zone, from the same place on: the rim of the first one follows its ridge out of sight.
+    #[test]
+    fn a_joint_whose_faces_would_fold_has_none() {
+        let zones = [Exact::Round {
+            ends: [[-2.24, 0.0, 0.0], [2.26, 0.0, 0.0]],
+            radii: [3.2; 2],
+            inner: 0.0,
+            open: [1.5; 2],
+        }];
+        let from = [0.125, 1.862, -2.58];
+        let along = |way: Vec3, long: f64, radius: f64| {
+            Rod::new(from, add(from, scale(unit(way), long)), radius, [1.118, radius])
+        };
+        let rods = [
+            along([0.261, -0.451, -0.854], 14.08, 0.666),
+            along([0.032, 0.15, 0.988], 14.67, 0.746),
+        ];
+        let joint = Joint {
+            middle: [-0.057, 2.1765, -1.984],
+            arms: vec![Arm {
+                rod: 0,
+                end: 0,
+                from: 3.19,
+                most: 7.57,
+                radius: Some(0.666),
+            }],
+            in_zone: true,
+        };
+        for (count, fits) in [(2, false), (1, true)] {
+            let to_zone = |p| zones[0].outside(p, 0.0);
+            let shape = Shape::new(&images(&rods[..count], [false; 3]), count, 1.035, &to_zone);
+            let near = Near::new(&shape, &zones, joint.middle, 12.0, SUNK * 1.035, 1.035);
+            assert_eq!(joint.faces(&near).is_some(), fits, "{count}");
         }
     }
 
