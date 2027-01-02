@@ -17,7 +17,7 @@ export interface CheckPartSpec extends Pick<AnalyzePartSpec, 'surface' | 'materi
 }
 
 /** With several `loads` the stress is the highest of them at each point, and the displacement and the effects are those of the last one. */
-export interface CheckPartResult extends Omit<RecalculateResult, 'kind' | 'near' | 'stressInGrid' | 'displacementInGrid'> {
+export interface CheckPartResult extends Omit<RecalculateResult, 'kind' | 'near' | 'stressInGrid' | 'displacementInGrid' | 'rounded' | 'sharp'> {
   readonly kind: 'check-part';
   /** 1 for each point of `surface` at most `reach` away from the faces of a support, spring, bolt or force, 0 for the others. */
   readonly near: Uint8Array;

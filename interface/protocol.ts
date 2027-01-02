@@ -817,6 +817,12 @@ export interface SaveResultSpec {
   readonly moved: readonly Uint32Array[];
   /** Cut out of the part as well: those of its bolts, see `Hole`. Material under their floors reaches up to these. */
   readonly pockets?: readonly Pocket[];
+  /**
+   * From version 1.21.0 on: the radius that sharp inner edges of the part get where the result has them, such as around the floor of a blind hole. A
+   * little more is then cut out of the part. An edge gets half or a quarter of the radius where there is no room for it, and stays sharp where there is
+   * none for that either. Supports and loads keep their whole faces. Without effect with `struts`, which have their own.
+   */
+  readonly round?: number;
   /** Whether the density was read off a mesh, from the file or fitted: then emptied cells may end further beside a pocket. */
   readonly ofMesh?: boolean;
   /** For the format `step`, the original STEP file: what is left of its faces is then exact. Moved to the engine. */
@@ -839,6 +845,9 @@ export interface SaveResultResult {
   readonly farthest?: number;
   /** Together with `farthest`: the share by which the file has more volume than the surface of the result, or less if it is negative. At most about 0.1. */
   readonly more?: number;
+  /** With `round`: how many inner edges of the result became round, and how many stayed sharp. */
+  readonly rounded?: number;
+  readonly sharp?: number;
 }
 
 export interface SaveResultProgress {
@@ -916,6 +925,9 @@ export interface RecalculateResult {
   readonly values: Recalculated;
   /** With larger cells; `stress` is read off at the same points. Null if only one size of cells follows the surface: then nothing tells how exact the values are. */
   readonly larger: (Recalculated & { readonly stress: Float32Array }) | null;
+  /** With `round`: as in the saved file. */
+  readonly rounded?: number;
+  readonly sharp?: number;
 }
 
 export interface RecalculateProgress {

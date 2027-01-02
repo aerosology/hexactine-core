@@ -19,9 +19,10 @@ export interface SmoothFaces {
 }
 
 /** Loose bodies get none, and there are none at all if the result fills the part. */
-export function smoothFacesOf(api: Api, id: JobId, { surface, kept: bodiesKept, uncut }: CutResult, part: Surface, pockets: readonly Pocket[], cell: number, deviation: number): SmoothFaces {
+export function smoothFacesOf(api: Api, id: JobId, { surface, kept: bodiesKept, uncut, sides }: CutResult, whole: Surface, pockets: readonly Pocket[], cell: number, deviation: number): SmoothFaces {
   const cylinders = Float64Array.from(pockets.flatMap(({ from, to, radius }) => [...from, ...to, radius]));
   const kept = compact(surface.points, Uint32Array.from(bodiesKept.flatMap(({ shells }) => shells.flat().flatMap((t) => cornersOf(surface, t)))));
+  const part = sides ?? whole;
   const made = new api.SmoothFaces(id, kept.points, kept.triangles, uncut.points, uncut.triangles, part.points, part.triangles, cylinders, cell, deviation);
   try {
     const [poles, ends, hollow] = [made.poles(), made.edges(), made.hollow()];

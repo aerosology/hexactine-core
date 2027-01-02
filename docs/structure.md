@@ -26,6 +26,7 @@ still right is for whoever changes the file and for the review.
 | stress and what a support holds | `Optimization::solid` in `core/topo-core/src/opt.rs`, `core/topo-core/src/stress.rs`; `core/topo-geom/src/place/acts.rs`; for the command line `core/topo-cli/src/evaluate.rs` |
 | cutting a result with the part | `module/src/result-mesh.ts`, `module/src/result-tidy.ts`, `module/src/pockets.ts`, and the same in Rust: `core/topo-cli/src/cut.rs`, `core/topo-cli/src/tidy.rs`, `core/topo-cli/src/pockets.rs` |
 | reading a file | `Format` and `recognize` in `core/topo-geom/src/lib.rs`; the readers `core/topo-geom/src/stl.rs` and `core/topo-geom/src/mesh/`; STEP: `module/src/step-file.ts` |
+| round inner edges of a result | `core/topo-geom/src/struts/inner_edges.rs` and `core/topo-geom/src/struts/hollows.rs`; their way in: `round` in `interface/protocol.ts`, `module/src/hollows.ts`, `core/topo-wasm/src/hollows.rs` |
 | curved faces of a result for STEP | `core/topo-geom/src/smooth/mod.rs` and the files beside it; their way in: `smooth` in `interface/protocol.ts`, `module/src/smooth.ts`, `core/topo-wasm/src/smooth.rs` |
 | finding or mending faces | `core/topo-geom/src/surface.rs`; `core/topo-geom/src/repair.rs` |
 | meshes that follow the surface | `core/topo-geom/src/fitted/mod.rs` |
@@ -69,6 +70,7 @@ The core for the browser.
 | `graphics-profile.ts` | `Profile`: times of each step, for measuring. |
 | `result-save.ts` | `createSaving`: a result as STL or STEP. |
 | `result-mesh.ts` | `cutResult` cuts the surface of a result with the part (Manifold); `stlOf`. |
+| `hollows.ts` | `cutRounded`: a result cut with the part, its sharp inner edges made round; `withoutHollows`: the same for the part in STEP. |
 | `pockets.ts` | The way out behind a head inside of its hole: as a body to cut with (`pocketIn`, `pocketInStep`), and the density beside it (`upToPockets`). |
 | `result-tidy.ts` | `tidy` keeps a surface closed when points fall together in a file. |
 | `result-recalculate.ts` | `createRecalculation`: the job that recalculates a result. |
@@ -210,6 +212,8 @@ Parts, their files and conditions.
 | `struts/triangles.rs` | `Triangles`: distances to the sides of the part and to faces. |
 | `struts/space.rs` | `Space`: where struts may be. |
 | `struts/inner_edges.rs` | `inner_edges`: sharp ones of the part, and what struts leave free there to get a round edge. |
+| `struts/hollows.rs` | `hollows`: what is cut out of the part so that the sharp inner edges of a result of any shape become round. |
+| `struts/room.rs` | `InnerEdge::hollow`: what is cut out along one edge, if everything of the part near it leaves room. |
 | `struts/whole.rs` | `whole`: all struts from those of the computed share, and back. |
 | `struts/frame.rs` | `Case`, `Layout`; the struts as a frame: stress, buckling and their derivatives. |
 | `struts/beam.rs` | One beam of it. |
@@ -310,6 +314,7 @@ What the module calls.
 | `struts.rs` | `ReadStruts`, `StrutLayout`, `DesignJob`, `StrutFaces`. |
 | `adjust.rs` | `SurfaceAdjustment`. |
 | `smooth.rs` | `SmoothFaces`. |
+| `hollows.rs` | `InnerEdges`: what makes the inner edges of a result round. |
 | `graphics.rs` | `Graphics`: the card as an `Accelerator`. |
 | `arrays.rs` | Copies of arrays for JavaScript. |
 | `memory.rs` | The allocator: lets the memory grow in large steps. |

@@ -3,6 +3,7 @@ import { issue } from './issue';
 import type { RunningJob } from './jobs';
 import type { SaveResultResult, SaveResultSpec, Surface } from '../../interface/protocol';
 import type { Struts } from '../../interface/struts';
+import { cutRounded, takenBy, withoutHollows, type HollowsIn } from './hollows';
 import { cutResult, loadCutter, stlOf, type CutResult } from './result-mesh';
 import { tidy } from './result-tidy';
 import { cellOf, uncutSmooth, withoutSplinters, type SmoothFaces } from './smooth';
@@ -24,11 +25,11 @@ const leastBodyOf = (struts: Struts) => (thinnestOf(struts) / 3) ** 3;
 /** How far the smooth faces of struts may be from the triangles, in diameters of the thinnest strut: twice as far as they were at the worst place of a part */
 const AWAY = 0.25;
 
-/** `facesOf`: a part made of struts with flat facets, `smoothOf`: with smooth faces, if it can have them, `curvedOf`: curved faces for any result */
+/** `facesOf`: a part made of struts with flat facets, `smoothOf`: with smooth faces, if it can have them, `curvedOf`: curved faces for any result, `hollowsIn`: what makes its inner edges round */
 export async function createSaving(
-  { format, surface: part, grid, deviation, held, loaded, moved, pockets = [], bytes: original, struts, shape, smooth = false }: SaveResultSpec,
+  { format, surface: part, grid, deviation, held, loaded, moved, pockets = [], bytes: original, struts, shape, smooth = false, round }: SaveResultSpec,
   resultOf: () => Surface, facesOf: (around: Surface, struts: Struts) => StrutFaces, smoothOf: (shape: Float64Array) => StrutShape | null,
-  curvedOf: (cut: CutResult, deviation: number) => SmoothFaces,
+  curvedOf: (cut: CutResult, deviation: number) => SmoothFaces, hollowsIn: HollowsIn,
 ): Promise<RunningJob> {
   const isCurved = format === 'step' && !struts && smooth;
   if (isCurved && !(deviation > 0)) throw issue('bad-input', 'curved faces need a largest deviation above zero');
@@ -37,8 +38,12 @@ export async function createSaving(
   let fraction = 0;
   let result: SaveResultResult | undefined;
 
+  /** The part with which the result is cut, once it is known */
+  let whole: Shape | undefined;
+  const wholeIn = (kernel: OcctKernel): Shape => (whole ??= partInStep(kernel, original ?? part, pockets));
+
   function* solidOfStruts(kernel: OcctKernel, around: Surface, struts: Struts, cut: CutResult): Generator<number, { readonly solid: Shape; readonly isSmooth: boolean; readonly farthest?: number }> {
-    const whole = partInStep(kernel, original ?? part, pockets);
+    const whole = wholeIn(kernel);
     yield 0.2;
     const smooth = shape ? smoothOf(shape) : null;
     if (smooth) {
@@ -56,7 +61,7 @@ export async function createSaving(
     if (shape) {
       try {
         const faces = curvedOf(cut, CURVED * cellOf(grid));
-        return { solid: yield* solidOfCurves(kernel, faces, cut, whole), isSmooth: true, farthest: faces.farthest };
+        return { solid: yield* solidOfCurves(kernel, faces, cut), isSmooth: true, farthest: faces.farthest };
       } catch (e) {
         // Not after a cancel or without enough memory
         if (!(e instanceof Error && (e.name === 'bad-input' || e.name === 'OcctError'))) throw e;
@@ -70,11 +75,11 @@ export async function createSaving(
     return { solid: yield* cutWithPart(kernel, whole, uncut, cut), isSmooth: false };
   }
 
-  function* solidOfCurves(kernel: OcctKernel, faces: SmoothFaces, cut: CutResult, known?: Shape): Generator<number, Shape> {
+  function* solidOfCurves(kernel: OcctKernel, faces: SmoothFaces, cut: CutResult): Generator<number, Shape> {
     if (faces.bodies.patches.length + faces.hollows.patches.length + (original ? 0 : part.triangles.length / 3) > MOST.faces) throw tooLarge();
     const kept = withoutSplinters(cut.kept, cellOf(grid));
     yield 0.2;
-    const whole = known ?? partInStep(kernel, original ?? part, pockets);
+    const whole = wholeIn(kernel);
     yield 0.35;
     const solid = yield* cutWithPart(kernel, whole, uncutSmooth(kernel, faces, kept), { kept, loose: [] }); // the loose ones have no faces
     if (kernel.subShapeCount(solid, 'solid') !== kept.length) throw issue('bad-input', 'curved faces join or divide bodies of this result. A smaller largest deviation may help');
@@ -84,7 +89,7 @@ export async function createSaving(
   function* solidOfResult(kernel: OcctKernel, cut: CutResult): Generator<number, Shape> {
     if (cut.faces.ofResult + (original ? 0 : cut.faces.ofPart) > MOST.faces || cut.uncut.triangles.length / 3 > MOST.triangles) throw tooLarge();
     if (!original) return solidOf(kernel, cut.surface, cut.kept);
-    const whole = partInStep(kernel, original, pockets);
+    const whole = wholeIn(kernel);
     yield 0.2;
     const uncut = uncutOf(kernel, cut);
     yield 0.35;
@@ -96,9 +101,18 @@ export async function createSaving(
     if (around.triangles.length === 0) throw issue('bad-input', 'nothing of the result is dense enough yet: let it compute longer');
     yield 0.05;
     const ofStruts = format === 'step' ? struts : undefined;
-    const cut = cutResult(cutter, { result: around, part, deviation: ofStruts || isCurved ? 0 : deviation, held, loaded, moved, pockets });
+    const spec = { result: around, part, deviation: ofStruts || isCurved ? 0 : deviation, held, loaded, moved, pockets };
+    let rounding = cutRounded(cutter, spec, round === undefined || struts ? null : (sides) => hollowsIn(sides, around, round));
+    if (kernel && rounding.hollows.length > 0 && (original || isCurved)) {
+      // A file of flat faces has every triangle of theirs.
+      const isSmall = Boolean(original) || rounding.cut.faces.ofResult + rounding.cut.faces.ofPart <= MOST.faces;
+      const rounded = isSmall && withoutHollows(kernel, wholeIn(kernel), rounding.hollows, takenBy(cutter, rounding.sides, rounding.hollows));
+      if (rounded) whole = rounded;
+      else rounding = { ...rounding, cut: cutResult(cutter, spec), hollows: [], rounded: 0, sharp: rounding.rounded + rounding.sharp };
+    }
+    const { cut } = rounding;
     const { surface, kept, loose, joined, faces } = cut;
-    const about = { kind: 'save-result', volume: kept.reduce((sum, { volume }) => sum + volume, 0), bodies: kept.length, loose: loose.length, joined, faces } as const;
+    const about = { kind: 'save-result', volume: kept.reduce((sum, { volume }) => sum + volume, 0), bodies: kept.length, loose: loose.length, joined, faces, ...(round !== undefined && !struts && { rounded: rounding.rounded, sharp: rounding.sharp }) } as const;
     if (!kernel) return { ...about, bytes: new Uint8Array(stlOf(tidy(surface, kept.flatMap(({ shells }) => shells.flat())))) };
     yield 0.1;
     const made = isCurved ? curvedOf(cut, deviation) : null;
