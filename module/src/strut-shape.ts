@@ -114,19 +114,28 @@ function zoneInStep(kernel: OcctKernel, zone: Zone): Shape {
   return all;
 }
 
-/** In the place of the part */
-export function shapeInStep(kernel: OcctKernel, { middle, bodies, zones }: StrutShape): Shape {
+/**
+ * In the place of the part, and cut with it. OpenCascade does this piece by piece: cut all at once, a bracket of 20 struts lost its whole body, although
+ * it was valid before. What struts leave free comes first: after the cut, one of 24 such places stayed as it was.
+ */
+export function shapeInStep(kernel: OcctKernel, { middle, bodies, zones }: StrutShape, part: Shape): Shape {
+  const [x, y, z] = middle;
+  const around = kernel.translate(part, -x, -y, -z);
+  const within = (shape: Shape) => kernel.common(shape, around);
+  const firstJoined = zones.findIndex((turn, n) => n % 2 === 0 && turn.length > 0);
   let all = kernel.fromBREP(brepOfSmooth(bodies));
   zones.forEach((turn, n) => {
     if (turn.length === 0) return;
+    if (n === firstJoined) all = within(all);
     const own = turn.map((zone) => zoneInStep(kernel, zone));
-    all = n % 2 === 1 ? kernel.cutAll(all, own) : kernel.fuseAll([all, ...own]);
+    all = n % 2 === 1 ? kernel.cutAll(all, own) : kernel.fuseAll([all, ...own.map(within)]);
   });
-  return kernel.translate(all, ...middle);
+  if (firstJoined < 0) all = within(all);
+  return kernel.translate(all, x, y, z);
 }
 
 /** `kept`: the same part of triangles, which has up to 3 % less: their corners lie on the surface. */
-export function uncutShape(kernel: OcctKernel, shape: StrutShape, { kept }: CutResult, leastBody: number): Uncut {
+export function shapeWithin(kernel: OcctKernel, shape: StrutShape, part: Shape, { kept }: CutResult, leastBody: number): Uncut {
   const volume = kept.reduce((sum, body) => sum + body.volume, 0);
-  return { shape: shapeInStep(kernel, shape), least: 0.99 * volume, most: 1.04 * volume, leastBody, joinsFaces: true };
+  return { shape: shapeInStep(kernel, shape, part), isWithin: true, least: 0.99 * volume, most: 1.04 * volume, leastBody, joinsFaces: true };
 }

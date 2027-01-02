@@ -150,7 +150,7 @@ this requires as `shape`. All faces are then smooth and can be selected one by o
 flowchart LR
     A["Struts:<br>cylinders"] --> C["Closed<br>solid"]
     B["Joints:<br>B-spline faces"] --> C
-    C --> D["Zones joined<br>or cut out"] --> E["Cut with the<br>original part"] --> F["Check of volume<br>and topology"]
+    C --> E["Cut with the<br>original part"] --> D["Zones joined<br>or cut out"] --> F["Check of volume<br>and topology"]
     F -- "passed" --> G["STEP file"]
     F -- "failed" --> H["Plane facets<br>at the joints"] --> G
 ```
@@ -166,10 +166,10 @@ flowchart LR
 4. **Zones.** Boxes, cylinders, cones, tubes and plates under loads are exact solids. They are joined with the struts or cut out of them in the order in
    which they count. In the formula the edges of a zone are rounded where a joint reaches it, so that the joint stays smooth there; the edges of the zone
    itself are sharp.
-5. **Sides of the part.** The solid is intersected with the original part. If that was a STEP file, its faces keep their exact geometry. In a part of
-   triangles the round holes are recognized and become true cylinders again: holes with at least 12 sides that are open at both ends or have a flat
-   floor. A hole keeps its plane sides if its wall is interrupted or something else of the part stands in it, and all do if the CAD kernel cannot cut
-   them out.
+5. **Sides of the part.** The solid and each zone that is joined with it are intersected with the original part before they are joined. If that was a
+   STEP file, its faces keep their exact geometry. In a part of triangles the round holes are recognized and become true cylinders again: holes with
+   at least 12 sides that are open at both ends or have a flat floor. A hole keeps its plane sides if its wall is interrupted or something else of the
+   part stands in it, and all do if the CAD kernel cannot cut them out.
 
 With symmetry only the joints of the computed share are determined, the others are their mirror images.
 

@@ -8,7 +8,7 @@ import { tidy } from './result-tidy';
 import { cellOf, uncutSmooth, withoutSplinters, type SmoothFaces } from './smooth';
 import { kernelIssue, loadKernel } from './step-file';
 import { cutWithPart, partInStep, solidOf, uncutOf, uncutStruts, type Shape, type StrutFaces } from './step-save';
-import { uncutShape, type StrutShape } from './strut-shape';
+import { shapeWithin, type StrutShape } from './strut-shape';
 
 /** A JavaScript string ends at 512 MB. STEP takes about 2.7 kB per free face, the surface for OpenCascade 0.5 kB per triangle. */
 const MOST = { faces: 170_000, triangles: 700_000 };
@@ -39,7 +39,7 @@ export async function createSaving(
     const smooth = shape ? smoothOf(shape) : null;
     if (smooth) {
       try {
-        const uncut = uncutShape(kernel, smooth, cut, leastBodyOf(struts));
+        const uncut = shapeWithin(kernel, smooth, whole, cut, leastBodyOf(struts));
         yield 0.35;
         const solid = yield* cutWithPart(kernel, whole, uncut, cut);
         const bodies = cut.kept.filter(({ volume }) => volume > uncut.leastBody);

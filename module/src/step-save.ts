@@ -65,9 +65,10 @@ export function roundBodiesOf(kernel: OcctKernel, part: Surface): Shape[] {
   });
 }
 
-/** A result for OpenCascade that goes on beyond the sides of the part. */
+/** A result for OpenCascade that goes on beyond the sides of the part, unless it `isWithin` them. */
 export interface Uncut {
   readonly shape: Shape;
+  readonly isWithin?: boolean;
   /** Volumes that the part cut out of it may have: others mean that the cut went wrong. */
   readonly least: number;
   readonly most: number;
@@ -103,9 +104,9 @@ export function partInStep(kernel: OcctKernel, original: ArrayBuffer | Surface, 
 
 /** What is left of the faces of the part stays exact. May take seconds and yields how far the work is once most of it is done. */
 export function* cutWithPart(
-  kernel: OcctKernel, part: Shape, { shape, least, most, leastBody, joinsFaces }: Uncut, { kept, loose }: Pick<CutResult, 'kept' | 'loose'>,
+  kernel: OcctKernel, part: Shape, { shape, isWithin, least, most, leastBody, joinsFaces }: Uncut, { kept, loose }: Pick<CutResult, 'kept' | 'loose'>,
 ): Generator<number, Shape> {
-  const cut = kernel.common(shape, part);
+  const cut = isWithin ? shape : kernel.common(shape, part);
   yield 0.8;
   const solids = kernel.getSubShapes(cut, 'solid').map((solid) => ({ solid, volume: kernel.getVolume(solid) })).filter(({ volume }) => volume > leastBody);
   // The nearest body of the same cut through the triangles tells which ones are loose.

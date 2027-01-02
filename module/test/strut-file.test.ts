@@ -249,7 +249,7 @@ describe('zones of a part made of struts', () => {
       [round([70.5, 1.5, 0], [70.5, 1.5, 1], [0.2, 0.2])],
     ]));
     if (!numbers) throw new Error('no faces');
-    const solids = kernel.getSubShapes(shapeInStep(kernel, readShape(numbers)), 'solid');
+    const solids = kernel.getSubShapes(shapeInStep(kernel, readShape(numbers), kernel.translate(kernel.makeBox(400, 400, 400), -200, -200, -200)), 'solid');
     expect(solids.every((solid) => kernel.isValid(solid))).toBe(true);
     const volumes = solids.map((solid) => ({ x: kernel.getCenterOfMass(solid).x, volume: kernel.getVolume(solid) })).filter(({ x }) => x > 40);
     const of = (from: number, to: number) => volumes.filter(({ x }) => x > from && x < to).map(({ volume }) => volume).sort((a, b) => b - a);
