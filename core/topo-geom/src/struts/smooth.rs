@@ -345,6 +345,51 @@ mod tests {
         }
     }
 
+    /// Two struts across each other, both between two blocks. Close to each other they bulge, and closer they become one.
+    #[test]
+    fn struts_that_pass_by_each_other_become_one_only_where_they_touch() {
+        let made = |apart: f64| {
+            let block = |x: f64, y: f64, z: f64| Exact::Box {
+                min: [x - 1.0, y - 1.0, z - 1.0],
+                max: [x + 1.0, y + 1.0, z + 1.0],
+                open: [0.0; 6],
+            };
+            let rod = |from: Vec3, to: Vec3| Rod::new(from, to, 0.5, [0.5; 2]);
+            let form = Form {
+                middle: [0.0; 3],
+                planes: [false; 3],
+                struts: 2,
+                rods: vec![
+                    rod([-6.0, 0.0, 0.0], [6.0, 0.0, 0.0]),
+                    rod([0.0, -6.0, apart], [0.0, 6.0, apart]),
+                ],
+                zones: vec![vec![
+                    block(-6.0, 0.0, 0.0),
+                    block(6.0, 0.0, 0.0),
+                    block(0.0, -6.0, apart),
+                    block(0.0, 6.0, apart),
+                ]],
+            };
+            let of = with_threads(&form, 1).unwrap();
+            check_closed(&of);
+            // Faces that share an edge, one after the other, are of one joint.
+            let mut joints: Vec<Vec<usize>> = vec![];
+            for face in &of.faces {
+                let own: Vec<usize> = face.sides.iter().map(|(edge, _)| *edge).collect();
+                let (with, others): (Vec<_>, Vec<_>) = joints
+                    .into_iter()
+                    .partition(|edges| own.iter().any(|e| edges.contains(e)));
+                joints = others;
+                joints.push(with.into_iter().flatten().chain(own).collect());
+            }
+            (of.tubes.len(), joints.len())
+        };
+        // Four at the blocks
+        assert_eq!(made(2.5), (2, 4));
+        assert_eq!(made(1.6), (4, 6));
+        assert_eq!(made(0.9), (4, 5));
+    }
+
     #[test]
     fn a_symmetric_part_is_that_of_all_its_struts() {
         let share = form(1.0);

@@ -338,7 +338,7 @@ impl Laid<'_> {
         let way = self.planes[arm].back([0, 1].map(|d| from[d] + t * (to[d] - from[d])));
         let straight = dot(way, reach.way).max(0.0);
         let slant = straight / (1.0 - straight * straight).max(1e-9).sqrt();
-        let guess = 1.3 * self.widest * (1.0 + slant * slant).sqrt();
+        let guess = (1.3 * self.widest * (1.0 + slant * slant).sqrt()).min(reach.circle + self.widest);
         let far = leaves(&|p| reach.outside(p), middle, way, guess)?;
         Some(add(middle, scale(way, far)))
     }
@@ -565,6 +565,23 @@ mod tests {
             let near = Near::new(&shape, &zones, joint.middle, 9.0, SUNK, 1.0);
             let of = joint.faces(&near).unwrap();
             check_closed(&of);
+        }
+    }
+
+    /// Seen from the middle of such a joint, a line to a circle may run along its strut, where the axis tells nothing about how far the surface is.
+    #[test]
+    fn the_middle_of_a_joint_may_lie_beside_a_strut() {
+        let zones = [Exact::Box {
+            min: [-9.0, -9.0, -3.0],
+            max: [9.0, 9.0, 0.2],
+            open: [0.0; 6],
+        }];
+        let (shape, mut joint) = star(&[[0.0, 0.0, 1.0], [-1.0, 0.0, 1.0]], 1.0, 1.0);
+        joint.in_zone = true;
+        for beside in [0.3, 0.35] {
+            joint.middle = [0.3 - beside, -0.2, -0.3];
+            let near = Near::new(&shape, &zones, joint.middle, 9.0, SUNK, 1.0);
+            check_closed(&joint.faces(&near).unwrap());
         }
     }
 }
