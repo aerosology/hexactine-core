@@ -10,6 +10,7 @@ mod flat;
 mod form;
 mod frame;
 mod groups;
+mod inner_edges;
 mod joint;
 mod joints;
 mod linear;

@@ -2,6 +2,7 @@
 
 use super::frame::{Case, Load, Pad};
 use super::groups::{Contact, Group, Touch, drop_loose, labels};
+use super::inner_edges::{Free, inner_edges};
 use super::region::{Plate, Region, Zones};
 use super::space::Space;
 use super::thin::{Cubes, Kind};
@@ -568,7 +569,6 @@ pub(super) fn find(part: &Part<'_>, cx: &Context<'_>) -> Result<(Case, Solid, Ve
         loads,
         poisson: part.material.poisson,
         space: Space {
-            part: all,
             at_pads,
             ends,
             empty,
@@ -577,6 +577,9 @@ pub(super) fn find(part: &Part<'_>, cx: &Context<'_>) -> Result<(Case, Solid, Ve
             solid,
             plates,
             faces: touched,
+            inner_edges: all.as_ref().map_or(vec![], inner_edges),
+            free: Free::default(),
+            part: all,
         },
     };
     Ok((

@@ -1,5 +1,6 @@
 //! Where struts may be: in the part and outside of its empty zones. Distances are positive there.
 
+use super::inner_edges::{Free, InnerEdge};
 use super::region::{Plate, Region};
 use super::triangles::Triangles;
 use crate::vector::{Vec3, add, length, scale, sub};
@@ -11,6 +12,9 @@ const PLACES: usize = 24;
 /// How long the sides at the pad of a strut do not count, in its diameters: one that leaves them at a slight angle has to end at them, but
 /// one that goes on along them would lose half of itself.
 const AT_PAD: f64 = 2.0;
+/// How much of a strut may be missing there because an inner edge nearby is round, in its diameters: its joint cannot move out of the way, and the
+/// calculation of the solid shows what that means.
+const LESS: f64 = 0.25;
 
 pub struct Space {
     /// `None`: no part is in the way.
@@ -31,6 +35,9 @@ pub struct Space {
     pub plates: Vec<Plate>,
     /// Of the supports and loads, and whether it is a load
     pub faces: Vec<(Arc<Triangles>, bool)>,
+    /// Sharp ones of the whole part, and what struts leave free there, after [`Case::round_inner_edges`](super::frame::Case::round_inner_edges)
+    pub inner_edges: Vec<(InnerEdge, Vec<u32>)>,
+    pub free: Free,
 }
 
 impl Space {
@@ -62,12 +69,13 @@ impl Space {
 
     /// The sides at the pad do not count.
     pub fn at(&self, p: Vec3, pad: Option<usize>) -> (f64, Vec3) {
-        self.at_within(p, pad, true, &mut { f64::INFINITY })
+        self.at_within(p, pad, Some(0.0), &mut { f64::INFINITY })
     }
 
-    /// `at_sides`: whether the sides at the pad do not count. `limit`: the sides of the part are at most so far away. Becomes how far they are.
-    fn at_within(&self, p: Vec3, pad: Option<usize>, at_sides: bool, limit: &mut f64) -> (f64, Vec3) {
-        let without = pad.filter(|_| at_sides).and_then(|pad| self.at_pads.get(pad));
+    /// `less`: how much may be missing at inner edges; only where the sides at the pad do not count. `limit`: the sides of the part are at most so
+    /// far away. Becomes how far they are.
+    fn at_within(&self, p: Vec3, pad: Option<usize>, less: Option<f64>, limit: &mut f64) -> (f64, Vec3) {
+        let without = pad.filter(|_| less.is_some()).and_then(|pad| self.at_pads.get(pad));
         let without = without.map_or(&[][..], Vec::as_slice);
         let part = self.part.as_ref().and_then(|part| part.inside(p, without, *limit));
         *limit = part.map_or(f64::INFINITY, |(room, _)| room.abs());
@@ -76,6 +84,9 @@ impl Space {
             part.unwrap_or((f64::INFINITY, [0.0; 3])),
             |a, b| if b.0 < a.0 { b } else { a },
         );
+        let less = pad.and(less).unwrap_or(0.0);
+        let free = self.free.outside(p, without, room - less);
+        let (room, slope) = free.map_or((room, slope), |(room, slope)| (room + less, slope));
         let Some(pad) = pad else {
             return (room, slope);
         };
@@ -101,7 +112,7 @@ impl Space {
             if before.replace((own, is_at_sides)) != Some((own, is_at_sides)) {
                 limit = f64::INFINITY;
             }
-            let (room, slope) = self.at_within(p, own, is_at_sides, &mut limit);
+            let (room, slope) = self.at_within(p, own, is_at_sides.then_some(LESS * thick), &mut limit);
             if room < least.0 {
                 least = (room, slope, t);
             }
@@ -154,6 +165,8 @@ mod tests {
             solid: vec![],
             plates: vec![],
             faces: vec![],
+            inner_edges: vec![],
+            free: Free::default(),
         };
         let (from, to) = ([1.0, 2.0, 2.0], [3.0, 2.0, 2.0]);
         assert!((space.around(from, to, [None, Some(0)], 1.0).0 - 1.0).abs() < 1e-12);
@@ -180,6 +193,8 @@ mod tests {
             solid: vec![],
             plates: vec![],
             faces: vec![],
+            inner_edges: vec![],
+            free: Free::default(),
         };
         let least = |to: Vec3, pads| space.around([10.0, 10.0, 0.5], to, pads, 2.0);
         let (room, slopes) = least([34.0, 10.0, 0.5], [Some(0), Some(0)]);
@@ -207,6 +222,8 @@ mod tests {
             solid: vec![body([0.0, -50.0, -50.0], [12.0, 50.0, 50.0])],
             plates: vec![],
             faces: vec![],
+            inner_edges: vec![],
+            free: Free::default(),
         };
         let least = space.around([0.0; 3], [24.0, 0.0, 0.0], [Some(0), None], 1.0).0;
         assert!((least - 0.2).abs() < 1e-12, "{least}");

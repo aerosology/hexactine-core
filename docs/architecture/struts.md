@@ -118,6 +118,25 @@ $`0.04\, d_{\min}`$. In a bracket the stress there exceeded 900 N/mm², with a l
 this. From version 1.15.0 on the throat is therefore filled up to a radius of $`0.5\, d_{\min}`$. This applies fully to angles below 55° and fades out
 up to 75°. Half this radius would not be sufficient: the stress stays as high as without it.
 
+**Sharp inner edges of the original part.** Where such an edge cuts a strut, the stress has no limit: the finer the mesh, the higher it is. From version
+1.20.0 on a hollow along these edges therefore stays free, which gives struts a round edge there:
+
+- **Straight edges** between two flat sides get a channel with a radius of $`\rho = 0.5\, d_{\min}`$. It is 0.4 $`\rho`$ deep on both sides.
+- **The floor of a round pocket,** as for the head of a screw, gets a ring around it, a round bar of radius $`\rho`$ bent to a circle. The floor stays
+  where it is, and the wall moves back by at most $`\rho`$ up to a height of 2 $`\rho`$.
+
+Nothing is added, so the part never leaves the space of the original one, and a screw head keeps its room. An edge stays sharp where there is no room for
+this: if the sides are not square to each other or narrower than the radius, if the wall or the floor behind is thinner than 2 $`\rho`$, if something else
+of the part is in the way, or if a support or a load lies there. What has to stay solid keeps its sharp edges as well.
+
+Struts keep away from the hollows as from empty zones, so that none of them is cut to half its thickness there. Only a strut that ends at one of the two
+sides of an edge may begin in its hollow. Within two diameters of any other support or load a hollow may take up to a quarter of the diameter of a strut,
+since the joint there cannot move out of the way; the recalculation uses the cut shape. Since $`\rho`$ depends on the thinnest strut, the diameters are
+determined again whenever it changes by more than 5 %, at most four times in a row.
+
+**Struts through a solid zone.** If a joint lies right below the surface of a solid zone and a strut leads from there through the whole zone, the strut ends
+where it is deepest in the zone. It would only bulge the surface otherwise. This applies to zones of a simple shape and to holes, not to zones from a file.
+
 Empty zones are subtracted, and the result is intersected with the original part, as for [saving a result](results.md#export). Where
 a zone or a side cuts a strut, a rim thinner than about a third of the smallest diameter is left out: it would be sharp, and no mesh could follow it. Under
 each load the part receives a plate, at first of the least thickness, which distributes the force. It lies straight behind the loaded face and ends where the
@@ -135,10 +154,21 @@ This is repeated until a part keeps the limit and the next one is not lighter, a
 or the one with the lowest stress if none does; `holds` states which case applies. If no mesh fits a part, all joints become 5 % thicker and the
 recalculation is repeated.
 
-`holds` also states whether the buckling factor is reached, and whether struts are cut off at the sides of the part or at empty zones. In the latter
-case the stress belongs to the cut shape, and the buckling factor to whole struts.
+`holds` also states whether the buckling factor is reached, and whether struts are cut off at the sides of the part, at empty zones or at the hollows
+along sharp inner edges. In the latter case the stress belongs to the cut shape, and the buckling factor to whole struts.
 
 The stress directly at supports and within solid zones is not evaluated: at the edge of a rigid support it depends on the mesh.
+
+Where the surface is bent inwards, as in the throats between struts and at the [round inner edges](#smooth-solid), the cells are too coarse for the
+stress: with a radius $`R`$ of $`0.5\, d_{\min}`$ it drops by 40 % within a tenth of the diameter below the surface. The calculated stress is therefore
+multiplied by $`1 + 0.5\, h / R`$, where $`h`$ is the size of the cells and $`R`$ the smallest radius at this place, at least $`0.5\, d_{\min}`$. The factor is
+1.33 in the throats with the usual cells, and 1 on the struts. Where an empty zone cuts a strut, it is that of the throats. A joint that a side of the part
+cuts gets it as well, although the cut is flat.
+
+In a bracket the stress was compared with that of tetrahedra of second order at the 60 places where it was highest. Their edges were half a diameter long, and
+a fifth of a diameter at the highest places. Without the factor the stress there was up to 1.45 times as high as calculated, with it up to 1.15 times. The
+highest one of all was 5 to 7 % above `highest`, so the allowed stress should leave as much room. `highest` contains
+this factor, the stress at the points of the surface does not.
 
 ## STEP file
 
@@ -150,9 +180,9 @@ this requires as `shape`. All faces are then smooth and can be selected one by o
 flowchart LR
     A["Struts:<br>cylinders"] --> C["Closed<br>solid"]
     B["Joints:<br>B-spline faces"] --> C
-    C --> E["Cut with the<br>original part"] --> D["Zones joined<br>or cut out"] --> F["Check of volume<br>and topology"]
+    C --> E["Cut with the<br>original part"] --> D["Zones joined<br>or cut out"] --> F["Check against<br>the triangles"]
     F -- "passed" --> G["STEP file"]
-    F -- "failed" --> H["Plane facets<br>at the joints"] --> G
+    F -- "failed" --> H["Other faces"] --> G
 ```
 
 1. **Struts.** Where the formula differs from a strut by less than 0.2 % of its diameter, the surface is a true cylinder of exactly the designed
@@ -173,9 +203,15 @@ flowchart LR
 
 With symmetry only the joints of the computed share are determined, the others are their mirror images.
 
-Afterwards the solid needs as many bodies as the part of triangles, and its volume has to lie between 99 and 104 % of the volume of that part, which has
-a little less because its corners lie on the surface. If one of them is wrong, if the faces of a joint do not fit, or if a zone has no exact faces, the
-joints are written as plane facets, and `smooth` of the result is `false`. Without `shape` this is always the case.
+Afterwards the solid is compared with the part of triangles:
+
+- It needs as many bodies, and its volume has to lie between 99 and 104 % of the volume of that part, which has a little less because its corners lie on
+  the surface.
+- At 3,000 places spread over the triangles, a face of the solid has to lie within a quarter of the smallest diameter. The CAD kernel can lose a piece
+  without an error, and a small piece hardly changes the volume.
+
+If one of them is wrong, if the faces of a joint do not fit, or if a zone has no exact faces, `smooth` of the result is `false`, and the part is saved with
+[curved faces](smooth.md) as any other result or, if that fails too, with plane facets at the joints. Without `shape` this is always the case.
 
 Two parts:
 
@@ -211,9 +247,9 @@ facets raise the stress at the joints by about a tenth, to 607 N/mm²; a part th
 
 - **Buckling** is calculated for the frame, not for the solid. The factor of the solid was 10 to 15 % lower on the brackets that were compared. Two
   beams per strut contribute up to 2.5 % of this.
-- **Sharp inner edges of the original part.** Where such an edge cuts a strut, for example the edge at the seat of a screw head, the stress is much higher
-  than the recalculation states: up to 945 instead of 582 N/mm² on a bracket with a limit of 587 N/mm². The cells of the recalculation are too large for
-  the edge, and within solid zones the stress is not evaluated. `holds` therefore does not apply to these places.
+- **Sharp inner edges of the original part.** Struts get a round edge there only between two flat sides that are square to each other, and at round pockets
+  with a flat floor. At other inner edges, around pins, and in what has to stay solid the edge stays sharp. The stress there grows with every smaller
+  cell, so the recalculation states too little. `holds` does not apply to these places.
 - **Weight of the struts.** Under body forces the weight of a strut acts at its ends and its middle. The bending stress caused by its own weight is thus
   up to a quarter too low in the frame model. The recalculation contains it completely.
 - **Stress** varies by a few percent from one mesh to another. For a part that is to be manufactured, a recalculation with two meshes is recommended,

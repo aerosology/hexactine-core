@@ -5,7 +5,7 @@ use super::shares::{across, unit};
 use super::triangles::Triangles;
 use crate::angle::{cos, sin};
 use crate::place::Body;
-use crate::vector::{Vec3, add, cross, dot, length, scale, sub};
+use crate::vector::{Vec3, add, bounds, cross, dot, length, scale, sub};
 use std::collections::HashMap;
 
 /// How far points may be from a plane or a cylinder, as a share of the size of the face: coordinates of files are in single precision.
@@ -45,6 +45,13 @@ pub enum Exact {
     },
     /// Behind a flat side of the part, as deep as this
     Behind { outline: Outline, depth: f64 },
+    /// A round bar bent to a ring. `way`: of its axis, as long as one. `radius`: of the middle of the bar, `round`: of the bar
+    Ring {
+        center: Vec3,
+        way: Vec3,
+        radius: f64,
+        round: f64,
+    },
 }
 
 impl Line {
@@ -200,26 +207,35 @@ impl Exact {
                 }
             }
             // Its flat side has to stay where it is: what is in front of it is for the one who draws it.
-            Self::Behind { .. } => {}
+            Self::Behind { .. } | Self::Ring { .. } => {}
         }
         of
     }
 
-    /// Whether another one surrounds it, or all but this much of it. Not found out if that one has a hole or a dent
-    fn is_within(&self, other: &Self, off: f64) -> bool {
+    /// Of a body that surrounds it, if the circles are divided finely
+    fn corners(&self) -> Vec<Vec3> {
         const AROUND: usize = 256;
         let round = |center: Vec3, [x, y]: [Vec3; 2], radius: f64| -> Vec<Vec3> {
             let turn = |k| std::f64::consts::TAU * k as f64 / AROUND as f64;
             let out = |angle| add(scale(x, cos(angle)), scale(y, sin(angle)));
             (0..AROUND).map(|k| add(center, scale(out(turn(k)), radius))).collect()
         };
-        let corners = match self {
+        match self {
             Self::Box { min, max, .. } => (0..8)
                 .map(|k| [0, 1, 2].map(|d| if k >> d & 1 == 0 { min[d] } else { max[d] }))
                 .collect(),
             Self::Round { ends, radii, .. } => {
                 let axes = across(unit(sub(ends[1], ends[0])));
                 [round(ends[0], axes, radii[0]), round(ends[1], axes, radii[1])].concat()
+            }
+            Self::Ring {
+                center,
+                way,
+                radius,
+                round: thick,
+            } => {
+                let end = |by: f64| round(add(*center, scale(*way, by)), across(*way), radius + thick);
+                [end(-thick), end(*thick)].concat()
             }
             Self::Behind { outline, depth } => {
                 let Outline { origin, axes, lines } = outline;
@@ -232,19 +248,28 @@ impl Exact {
                 let top: Vec<Vec3> = lines.iter().flat_map(on_line).collect();
                 top.iter().flat_map(|p| [*p, add(*p, inwards)]).collect()
             }
-        };
-        let is_bulging = match other {
+        }
+    }
+
+    pub fn bounds(&self) -> (Vec3, Vec3) {
+        bounds(&self.corners())
+    }
+
+    /// Whether another one surrounds it, or all but this much of it, by its corners. Not found out if that one has a hole or a dent
+    fn surrounds(&self, corners: &[Vec3], off: f64) -> bool {
+        let is_bulging = match self {
             Self::Box { .. } => true,
             Self::Round { inner, .. } => *inner == 0.0,
-            Self::Behind { .. } => false,
+            Self::Behind { .. } | Self::Ring { .. } => false,
         };
-        is_bulging && corners.iter().all(|p| other.outside(*p, 0.0).0 <= off)
+        is_bulging && corners.iter().all(|p| self.outside(*p, 0.0).0 <= off)
     }
 
     /// Without those that others surround, all but this much of them: faces that almost lie in each other are what cuts fail at.
     pub fn without_hidden(zones: Vec<Self>, off: f64) -> Vec<Self> {
         let long: Vec<Self> = zones.iter().map(Self::beyond).collect();
-        let is_in = |n: usize, m: usize| long[n].is_within(&long[m], off);
+        let corners: Vec<Vec<Vec3>> = long.iter().map(Self::corners).collect();
+        let is_in = |n: usize, m: usize| long[m].surrounds(&corners[n], off);
         // Of two that are the same the first one stays.
         let is_hidden = |n: usize| (0..long.len()).any(|m| m != n && is_in(n, m) && (m < n || !is_in(m, n)));
         let hidden: Vec<bool> = (0..long.len()).map(is_hidden).collect();
@@ -301,6 +326,27 @@ impl Exact {
                     within([side, end], radius(long.min(thick)))
                 }
             }
+            Self::Ring {
+                center,
+                way,
+                radius,
+                round,
+            } => {
+                let off = sub(p, *center);
+                let above = dot(off, *way);
+                let beside = sub(off, scale(*way, above));
+                let far = length(beside);
+                // On the axis all places of its middle are as near.
+                let out = if far > 1e-9 * radius {
+                    scale(beside, 1.0 / far)
+                } else {
+                    across(*way)[0]
+                };
+                // From the nearest place of its middle
+                let from = add(scale(out, far - radius), scale(*way, above));
+                let off = length(from);
+                (off - round, scale(from, 1.0 / off.max(f64::MIN_POSITIVE)))
+            }
             Self::Behind { outline, depth } => {
                 let normal = outline.normal();
                 let below = (-dot(sub(p, outline.origin), normal) - depth, scale(normal, -1.0));
@@ -328,6 +374,16 @@ pub fn write_zone(zone: &Exact, with_open: bool, to: &mut Vec<f64>) {
             to.extend(ends.as_flattened().iter().chain(radii));
             to.push(*inner);
             to.extend(open.iter().filter(|_| with_open));
+        }
+        Exact::Ring {
+            center,
+            way,
+            radius,
+            round,
+        } => {
+            to.push(3.0);
+            to.extend(center.iter().chain(way));
+            to.extend([*radius, *round]);
         }
         Exact::Behind { outline, depth } => {
             to.push(2.0);
@@ -416,7 +472,7 @@ fn lines_around(triangles: &Triangles, size: f64) -> Option<Vec<Vec<Vec3>>> {
 }
 
 /// The circle through points in a plane, if there is one
-fn circle(points: &[[f64; 2]]) -> Option<([f64; 2], f64)> {
+pub fn circle(points: &[[f64; 2]]) -> Option<([f64; 2], f64)> {
     if points.len() < SIDES {
         return None;
     }
@@ -493,7 +549,7 @@ fn behind_flat(triangles: &Triangles, depth: f64) -> Option<Exact> {
 }
 
 /// Whether a closed line on a circle goes around it in short steps
-fn is_around(line: &[[f64; 2]], center: [f64; 2]) -> bool {
+pub fn is_around(line: &[[f64; 2]], center: [f64; 2]) -> bool {
     (0..line.len()).all(|k| {
         let [a, b] = [line[k], line[(k + 1) % line.len()]].map(|p| [p[0] - center[0], p[1] - center[1]]);
         let size = ((a[0] * a[0] + a[1] * a[1]) * (b[0] * b[0] + b[1] * b[1])).sqrt();

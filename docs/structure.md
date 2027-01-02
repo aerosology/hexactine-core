@@ -78,6 +78,7 @@ The core for the browser.
 | `struts.ts` | `createStrutReading`, `createStrutDesign`: the jobs that read struts off a result and make a part of them. |
 | `step-file.ts` | `readStep` with OpenCascade, `loadKernel`. |
 | `step-save.ts` | `solidOf` and `cutWithPart`: a result as a body for STEP, and its cut with the original part. |
+| `step-check.ts` | `isLike`: whether a solid has a face wherever the triangles have one. |
 | `strut-shape.ts` | `readShape` and `shapeWithin`: a part of struts with smooth faces and its zones for STEP. |
 | `step-brep.ts` | `brepOf`: triangles and true cylinders in OpenCascade's own text format; `brepOfSmooth`: bodies of B-spline faces and cylinders between them. |
 | `round-holes.ts` | `withoutRoundHoles`: finds and fills the round holes of a part of triangles, which then become true cylinders in STEP. |
@@ -208,6 +209,7 @@ Parts, their files and conditions.
 | `struts/region.rs` | `Region`: distances to zones; `Plate` under a load; `Zones` that overlap or are mirrored. |
 | `struts/triangles.rs` | `Triangles`: distances to the sides of the part and to faces. |
 | `struts/space.rs` | `Space`: where struts may be. |
+| `struts/inner_edges.rs` | `inner_edges`: sharp ones of the part, and what struts leave free there to get a round edge. |
 | `struts/whole.rs` | `whole`: all struts from those of the computed share, and back. |
 | `struts/frame.rs` | `Case`, `Layout`; the struts as a frame: stress, buckling and their derivatives. |
 | `struts/beam.rs` | One beam of it. |
