@@ -6,6 +6,8 @@
 //! bodies. So the levels between the finest and the coarsest are solved with two steps of conjugate gradients instead of
 //! one cycle (a K-cycle: Notay, Vassilevski 2008), which finds the right length of each correction.
 
+mod kept;
+
 use super::coarsen::Coarsening;
 use super::corners;
 use super::elasticity::{BLOCK, Density, Elasticity, FAR, NEAR, cell_matrices};
@@ -17,6 +19,7 @@ use crate::faces::Face;
 use crate::job::{Context, JobError, try_collect, try_vec};
 use crate::pool::{Parts, Pool};
 use crate::vector::{self, change, chebyshev, lanes, slices, slices_mut};
+use kept::Found;
 use std::collections::BTreeMap;
 use std::ops::{AddAssign, Mul};
 use std::simd::{f32x8, f64x4};
@@ -140,6 +143,8 @@ pub struct Supports {
     /// For every fine cell, by [`Beam::own`], the entry in `shares`; cells with the same place and fixed components share one.
     kind: Vec<u32>,
     shares: Vec<Shares>,
+    /// Of these supports, while others hold the part
+    found: Option<Found>,
 }
 
 impl Supports {
@@ -165,6 +170,7 @@ impl Supports {
             },
             kind,
             shares,
+            found: None,
         })
     }
 }

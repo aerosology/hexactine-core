@@ -1,6 +1,6 @@
 {
   "name": "hexactine-core",
-  "version": "1.19.0",
+  "version": "1.19.1",
   "private": true,
   "description": "Topology optimization core in Rust: on the command line and as a module for the browser",
   "type": "module",

@@ -81,9 +81,9 @@ keeps or reverses, and neither $`\mathbf K`$ nor $`\mathbf M`$ joins two of thes
 supported in each of these ways in turn, and a single search looks for the four lowest frequencies among all kinds together. When displacements
 without symmetry are added, it ends only when the slowest shapes of every kind are either accurate or clearly faster than those found, as in the
 [analysis of a finished part](eigenvalues.md#solution-method). On a half the search solves for about as many forces as on the whole part, and on a
-quarter for a tenth more, each of them on the share alone. The forces of a round are sorted by kind, because on a grid every change costs a setup of
-the multigrid levels. Device masses act on the faces of the whole part: the movement of the share is continued beyond the planes, and the forces are
-returned to the share.
+quarter for a tenth more, each of them on the share alone. The multigrid levels of each kind are set up once per design and kept while the search
+goes to and fro between the kinds. Together they take about as much time and memory as those of the whole part. Device masses act on the faces of the
+whole part: the movement of the share is continued beyond the planes, and the forces are returned to the share.
 
 A plane only divides the part if it maps the devices onto devices of the same mass as well. The program checks that itself, since `find-symmetry` does
 not know the masses. Any other chosen symmetry only keeps the design symmetric by averaging the derivatives of equivalent cells. That also applies to
@@ -103,6 +103,8 @@ full part. If even the full part is too slow, the volume grows until nearly all 
 
 **Finished part.** The limit applies to the solid part that is saved, whose frequency can differ clearly from that of its partly dense design; in the
 examples below it was up to 40 % higher. From $`\beta = 8`$ on, every third iteration therefore determines the frequency of the finished part as well.
+Only its value is needed and no derivative, so a residual of 0.003 is enough, as in the [analysis of a finished
+part](eigenvalues.md#solution-method): it changes the value by about its square.
 $`r`$ is the ratio of its $`\mu_1`$ to the $`\bar\mu`$ of the design, and 1 before. Where the finished part does not join every mass to a support, it has
 no frequency; the volume then grows by 10 % per iteration until it does. $`r`$ is saved with the design, so that a run that is resumed continues
 unchanged.

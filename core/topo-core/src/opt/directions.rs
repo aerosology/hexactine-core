@@ -150,12 +150,12 @@ impl Directions {
     ) -> Result<usize, JobError> {
         let (groups, size) = (self.groups(), 3 * physical.len());
         let mut most = 0;
+        on.set_density(cx, physical)?;
         for group in 0..4 {
             let of_group = (0..groups.len()).filter(|one| groups[*one] == group);
             for (n, one) in of_group.enumerate() {
                 if n == 0 {
-                    on.set_load(group);
-                    on.set_density(cx, physical)?;
+                    on.set_load(group)?;
                 }
                 let own = size * one..size * (one + 1);
                 let displacement = &mut self.displacements[own.clone()];

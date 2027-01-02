@@ -220,7 +220,7 @@ dependencies = [
 
 [[package]]
 name = "topo-cli"
-version = "1.19.0"
+version = "1.19.1"
 dependencies = [
  "manifold3d",
  "serde",
@@ -231,11 +231,11 @@ dependencies = [
 
 [[package]]
 name = "topo-core"
-version = "1.19.0"
+version = "1.19.1"
 
 [[package]]
 name = "topo-geom"
-version = "1.19.0"
+version = "1.19.1"
 dependencies = [
  "miniz_oxide",
  "serde_json",
@@ -244,7 +244,7 @@ dependencies = [
 
 [[package]]
 name = "topo-wasm"
-version = "1.19.0"
+version = "1.19.1"
 dependencies = [
  "js-sys",
  "topo-core",

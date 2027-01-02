@@ -106,7 +106,7 @@ impl Case {
     fn buckling(&self) -> Result<Bucklings, JobError> {
         with(self.threads, |cx| {
             let mut search = self.finished(cx).0.buckling(None, cx)?;
-            for _ in 0..250 {
+            for _ in 0..500 {
                 assert!((0.0..1.0).contains(&search.fraction()));
                 if let Some(found) = search.step(cx)? {
                     return Ok(found);

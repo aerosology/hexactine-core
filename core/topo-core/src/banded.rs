@@ -33,6 +33,11 @@ impl Banded {
         })
     }
 
+    /// Empty and as large
+    pub fn another(&self) -> Result<Self, JobError> {
+        Self::new(self.n, self.band, self.lost)
+    }
+
     pub fn clear(&mut self) {
         self.rows.fill(0.0);
     }

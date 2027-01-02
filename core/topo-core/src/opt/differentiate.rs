@@ -83,8 +83,11 @@ impl Optimization {
             (None, Evaluated::None) => None,
         };
         let no_contacts = self.state.contact.is_empty();
-        let holds_other = self.on.set_load(number);
-        if !holds_other && (has == Some(number) || (has.is_some() && no_contacts)) {
+        self.on.set_load(number)?;
+        // A kind of movements has the contacts of the first load.
+        let loads = self.loads();
+        let of_contacts = |number: usize| if number < loads { number } else { 0 };
+        if has.is_some_and(|has| no_contacts || of_contacts(has) == of_contacts(number)) {
             return Ok(());
         }
         if !no_contacts {

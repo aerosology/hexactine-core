@@ -97,8 +97,8 @@ impl Optimization {
             let (size, loads) = (3 * nodes, self.loads());
             for n in 0..loads {
                 // What holds the part against one load may let it go under another, which is another matrix.
-                let holds_other = self.on.set_load(n);
-                if n == 0 || holds_other || !self.state.contact.is_empty() {
+                self.on.set_load(n)?;
+                if n == 0 || !self.state.contact.is_empty() {
                     self.on.set_contact(contact_of(&self.state.contact, loads, n));
                     self.on.set_density(cx, &self.physical)?;
                 }
@@ -164,8 +164,8 @@ impl Optimization {
         }
         let (mut swung, mut slowest) = (None, None);
         if let Some(vibration) = &mut self.vibration {
-            let holds_other = self.on.set_load(0);
-            if holds_other || (self.load.len() > 3 * nodes && !self.state.contact.is_empty()) {
+            self.on.set_load(0)?;
+            if self.load.len() > 3 * nodes && !self.state.contact.is_empty() {
                 self.on
                     .set_contact(contact_of(&self.state.contact, self.load.len() / (3 * nodes), 0));
                 self.on.set_density(cx, &self.physical)?;

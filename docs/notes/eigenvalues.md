@@ -33,7 +33,10 @@ The architecture page explains why a single iteration of the solver per force is
   the smallest value that is wanted if that is larger, is therefore looked at again, and with it its kind. In an optimization this growth is weighted
   like the accuracy. Otherwise shapes that contribute nothing to the power mean caused all others to be solved for again, and a half took more than
   twice as many forces as the whole part.
-- **Forces sorted by kind.** On a grid a change of the kind requires a new setup of the multigrid levels.
+- **Multigrid levels for each kind.** Every kind is another stiffness matrix. Up to version 1.19.0 a change of the kind required a new setup of the
+  multigrid levels on a grid, which took up to two thirds of an optimization with a frequency goal. `core/topo-core/src/grid/multigrid/kept.rs`
+  therefore keeps those of every kind until the density changes. For loads, which are solved one after another, nothing is kept. The forces of a round
+  are still sorted by kind: with each change a free mesh assembles the matrix of its finest level again, and a graphics card gets all levels anew.
 - **Buckling.** Strain and thickness are determined as on the whole part. On a half, a strut that lies on the plane of symmetry would otherwise
   appear only half as thick.
 
@@ -53,6 +56,11 @@ least one factor was found in 1423 of them. The search is a numerical method wit
 **Several loads.** Only the chosen load acts. The conditions of the others stay in place with a force of 0, so that every condition keeps its number.
 
 **Loads beside the part.** Where a load acts on a gap in the finished part, the gap is filled, as in the evaluation of the stress.
+
+**Stiffness of the void.** In a cell crossed by the surface the void has a millionth of the stiffness of the material, and cells without material are
+left out. For a layer much thinner than a cell even this is a support. In an angle bracket held by bolts the first factor belonged to four nodes at a
+layer of 0.016 cells: 88.3 with this stiffness, 85.0 with a hundredth of it, and 97.7 up to version 1.18.0, where the cells without material were
+computed as well. The struts of the same part buckled at 105.37 in all three cases.
 
 **Effect of the cell size.** The following factors belong to the same design of this angle bracket, analyzed with different cells:
 

@@ -6,6 +6,7 @@ mod elasticity;
 mod filter;
 mod layout;
 mod multigrid;
+mod others;
 mod plane;
 mod solid;
 mod stencil;
@@ -28,7 +29,8 @@ use card::Accelerated;
 use elasticity::{Density, Elasticity, FAR, NEAR, arrange, slopes};
 use filter::Filter;
 use layout::{EIGHT, Field, Layout};
-use multigrid::{Estimate, Held, Multigrid, Supports, field};
+use multigrid::{Estimate, Held, Multigrid, field};
+use others::Other;
 use plane::Sheet;
 use std::simd::f64x4;
 use std::sync::Arc;
@@ -53,8 +55,10 @@ pub struct Cubes {
     /// Whether `sheet` can solve for the current density; `None` before the first try.
     on_sheet: Option<bool>,
     multigrid: Multigrid,
-    /// It and the graphics card have the current density.
+    /// It has the current density.
     on_grids: bool,
+    /// The graphics card has it too.
+    on_card: bool,
     /// Those of the multigrid method for the design, while it has the solid part.
     estimates: Option<Vec<Estimate>>,
     held: Held<f64>,
@@ -70,8 +74,9 @@ pub struct Cubes {
     mirrored: Mirrored,
     /// …and under each of them, or once for all
     by_load: Vec<Mirrored>,
-    /// What takes the place of `mirrored`, `held` and the supports of `multigrid` under other loads
-    others: Vec<(Mirrored, Held<f64>, Supports)>,
+    others: Vec<Other>,
+    /// Whether the present density is solved for again and again under each of them, as a search for movements does
+    keeps_grids: bool,
     gradients: Gradients<3>,
     r32: Field<f32>,
     accelerator: Option<Accelerated>,
@@ -219,12 +224,16 @@ impl Cubes {
             None => vec![],
         });
         let multigrid = Multigrid::new(&layout, size, poisson, parameters.epsilon, &held, &inside)?;
-        let mut others: Vec<(Mirrored, Held<f64>, Supports)> = vec![];
+        let mut others: Vec<Other> = vec![];
         for other in by_load {
-            if *other != mirrored && others.iter().all(|(known, ..)| known != other) {
+            if *other != mirrored && others.iter().all(|known| known.mirrored != *other) {
                 let held = held_as(other)?;
-                let supports = multigrid.supports(&held, &inside)?;
-                others.push((*other, held, supports));
+                others.push(Other {
+                    mirrored: *other,
+                    supports: multigrid.supports(&held, &inside)?,
+                    held,
+                    on_grids: false,
+                });
             }
         }
         let len = layout.len;
@@ -250,6 +259,7 @@ impl Cubes {
             sheet: Sheet::new(&layout, size, poisson, &held, &inside),
             on_sheet: None,
             on_grids: false,
+            on_card: false,
             multigrid,
             estimates: None,
             held,
@@ -267,6 +277,8 @@ impl Cubes {
             mirrored,
             by_load: by_load.to_vec(),
             others,
+            // Behind those for the loads come those for the kinds of movements.
+            keeps_grids: problem.turning.is_empty() && by_load.len() > problem.load.len() / (3 * grid.node_count()),
             gradients: Gradients::new(len)?,
             r32: field(0.0, len)?,
             accelerator: None,
@@ -297,13 +309,17 @@ impl Cubes {
         }
         self.layers.update(&mut self.held.faces, &self.density.nodal);
         (self.on_sheet, self.on_grids) = (None, false);
+        self.others.iter_mut().for_each(|other| other.on_grids = false);
         Ok(())
     }
 
     fn update_grids(&mut self, cx: &Context<'_>) -> Result<(), JobError> {
         let layout = &self.layout;
-        self.multigrid.update(cx, &self.density32, &self.held.faces)?;
-        if let Some(accelerated) = &mut self.accelerator {
+        if !self.on_grids {
+            self.multigrid.update(cx, &self.density32, &self.held.faces)?;
+            (self.on_grids, self.on_card) = (true, false);
+        }
+        if let Some(accelerated) = self.accelerator.as_mut().filter(|_| !self.on_card) {
             let material = (self.size, self.poisson, self.epsilon);
             let direct = self.multigrid.inverse_of_coarsest(cx.pool)?;
             accelerated.set(
@@ -315,7 +331,7 @@ impl Cubes {
                 &direct,
             );
         }
-        self.on_grids = true;
+        self.on_card = true;
         Ok(())
     }
 
@@ -385,9 +401,7 @@ impl Cubes {
 
     fn solve_on_grids(&mut self, cx: &Context<'_>, kind: Preconditioner, tolerance: f64) -> Result<usize, JobError> {
         let pool = cx.pool;
-        if !self.on_grids {
-            self.update_grids(cx)?;
-        }
+        self.update_grids(cx)?;
         let multiply = |u: &Field<f64>, f: &mut Field<f64>| {
             self.elasticity.apply(pool, &self.layout, &self.density, u, f);
             self.held.apply(u, f);
@@ -556,30 +570,18 @@ impl Discretization for Cubes {
 
     fn accelerate(&mut self, device: Box<dyn Accelerator>) {
         // It is only an offer: without memory for it the processor computes.
-        let others = self.others.iter().map(|(_, held, _)| held);
+        let others = self.others.iter().map(|other| &other.held);
         let held: Vec<_> = std::iter::once(&self.held).chain(others).collect();
         self.accelerator = Accelerated::new(device, &self.layout, &held).ok();
+        self.on_card = false;
     }
 
     fn release(&mut self) -> Option<Box<dyn Accelerator>> {
         self.accelerator.take().map(|accelerated| accelerated.device)
     }
 
-    fn set_load(&mut self, number: usize) -> bool {
-        let wanted = *of_load(&self.by_load, number);
-        let Some((mirrored, held, supports)) = self.others.iter_mut().find(|(other, ..)| *other == wanted) else {
-            return false;
-        };
-        std::mem::swap(&mut self.mirrored, mirrored);
-        std::mem::swap(&mut self.held, held);
-        self.multigrid.swap_supports(supports);
-        if let Some(sheet) = &mut self.sheet {
-            sheet.hold(&self.held);
-        }
-        if let Some(accelerated) = &mut self.accelerator {
-            accelerated.hold(&self.layout, &self.held);
-        }
-        true
+    fn set_load(&mut self, number: usize) -> Result<(), JobError> {
+        self.hold_as(*of_load(&self.by_load, number))
     }
 
     fn set_contact(&mut self, holds: &[bool]) {

@@ -765,7 +765,7 @@ impl Optimization {
         number: usize,
     ) -> Result<Option<Carried>, JobError> {
         self.placed = None;
-        self.on.set_load(number);
+        self.on.set_load(number)?;
         if self.evaluated != Evaluated::None {
             self.evaluated = Evaluated::Design { load: None };
         }

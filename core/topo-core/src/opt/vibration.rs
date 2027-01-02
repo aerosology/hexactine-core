@@ -19,7 +19,7 @@ use super::lightest::Largest;
 use super::{Optimization, Rough, loaded_by_any};
 use crate::at_part::AtPart;
 use crate::discretization::Discretization;
-use crate::eigen::{Found, Known, Part, Search, Start, smooth_of_all_kinds};
+use crate::eigen::{self, Found, Known, Part, Search, Start, smooth_of_all_kinds};
 use crate::job::{Context, JobError, room_for, try_collect, try_vec};
 use crate::masses::{Bearers, Component, Masses};
 use crate::pool::Pool;
@@ -115,35 +115,13 @@ impl Swung {
     }
 }
 
-/// What the solver has the stiffness of
-#[derive(Clone, Copy)]
-enum Stands<'a> {
-    Design(&'a [f64]),
-    /// Solid from this level on
-    Finished(&'a [f64], f64),
-}
-
 struct Held<'a> {
     on: &'a mut dyn Discretization,
-    stands: Stands<'a>,
     part: &'a Vibration,
     own: Masses,
     carried: Masses,
     /// Force, displacement and what is left, for all nodes
     whole: [Vec<f64>; 3],
-}
-
-impl Held<'_> {
-    /// Lets the planes of a share do with a movement what they do with one of this kind.
-    fn stand(&mut self, cx: &Context<'_>, kind: usize) -> Result<(), JobError> {
-        if !self.on.set_load(self.part.first + kind) {
-            return Ok(());
-        }
-        match self.stands {
-            Stands::Design(density) => self.on.set_density(cx, density),
-            Stands::Finished(density, level) => self.on.set_solid(cx, density, level),
-        }
-    }
 }
 
 impl Part for Held<'_> {
@@ -152,7 +130,7 @@ impl Part for Held<'_> {
     }
 
     fn displace(&mut self, cx: &Context<'_>, kind: usize, force: &[f64], tolerance: f64) -> Result<Rough, JobError> {
-        self.stand(cx, kind)?;
+        self.on.set_load(self.part.first + kind)?;
         let [whole, u, left] = &mut self.whole;
         self.part.at.of_all(cx, force, whole);
         self.on.solve_roughly(cx, tolerance, whole, u, left)?;
@@ -220,14 +198,12 @@ impl Vibration {
     fn held<'a>(
         &'a self,
         on: &'a mut dyn Discretization,
-        stands: Stands<'a>,
         own: Vec<f64>,
         carried: &[Component],
     ) -> Result<Held<'a>, JobError> {
         let size = 3 * self.at.count();
         Ok(Held {
             on,
-            stands,
             part: self,
             own: Masses::new(own, &[], &[])?,
             carried: Masses::new(vec![], &self.bearers.places, carried)?,
@@ -238,7 +214,7 @@ impl Vibration {
     /// The movements found last, in the part that is `held` now
     fn last(&self, cx: &Context<'_>, held: &mut Held<'_>) -> Result<Vec<Known>, JobError> {
         let of = |(kind, shape): &Start| {
-            held.stand(cx, *kind)?;
+            held.on.set_load(self.first + kind)?;
             let [whole, force, _] = &mut held.whole;
             self.at.of_all(cx, shape, whole);
             held.on.multiply(cx, whole, force);
@@ -267,8 +243,7 @@ impl Vibration {
             .iter()
             .zip(&self.full)
             .map(|(node, full)| full * at(*node)[0]);
-        let stands = Stands::Design(physical);
-        let mut held = self.held(&mut *on, stands, try_collect(own)?, &self.carried)?;
+        let mut held = self.held(&mut *on, try_collect(own)?, &self.carried)?;
         let others = match self.shapes.is_empty() || number.is_multiple_of(AFRESH) {
             true => smooth_of_all_kinds(&self.places, self.kinds.len())?,
             false => vec![],
@@ -316,13 +291,12 @@ impl Vibration {
         })
     }
 
-    /// 1 / ω² of a finished part that `stands`, whose stiffness `on` has under the first load, with so much material around each node. `None`
+    /// 1 / ω² of a finished part, whose stiffness `on` has under the first load, with so much material around each node. `None`
     /// where a mass is not joined to it, or the solver cannot tell.
     fn of_finished(
         &self,
         cx: &Context<'_>,
         on: &mut dyn Discretization,
-        stands: Stands<'_>,
         volumes: &[f64],
     ) -> Result<Option<f64>, JobError> {
         let volume = |bearer: u32| {
@@ -339,11 +313,12 @@ impl Vibration {
             carried.push(Component { shares, ..one.clone() });
         }
         let own = self.at.nodes.iter().map(|node| self.density * volumes[*node as usize]);
-        let mut held = self.held(on, stands, try_collect(own)?, &carried)?;
+        let mut held = self.held(on, try_collect(own)?, &carried)?;
         let others = smooth_of_all_kinds(&self.places, self.kinds.len())?;
         let known = self.last(cx, &mut held)?;
         let search = Search::new(cx, &held, (1, 0.0), known, &others)?;
-        match found(cx, search.rough(EXACT, power), &mut held) {
+        // Without a derivative: the value is off by about the square.
+        match found(cx, search.rough(eigen::EXACT, power), &mut held) {
             Err(JobError::NotConverged { .. }) => Ok(None),
             found => Ok(found?.first().map(|one| one.value)),
         }
@@ -440,12 +415,11 @@ impl Optimization {
         if !volumes.iter().any(|volume| *volume > 0.0) {
             return Ok(None);
         }
-        self.on.set_load(0);
+        self.on.set_load(0)?;
         let contact = self.contact(0).to_vec();
         self.on.set_contact(&contact);
         self.on.set_solid(cx, &density, level)?;
-        let stands = Stands::Finished(&density, level);
-        vibration.of_finished(cx, &mut *self.on, stands, &volumes)
+        vibration.of_finished(cx, &mut *self.on, &volumes)
     }
 }
 
@@ -506,7 +480,7 @@ mod tests {
         };
         let mut job = Optimization::on_grid(&grid, problem, parameters, None).unwrap();
         job.find_physical(&cx, 1.0).unwrap();
-        job.on.set_load(0);
+        job.on.set_load(0).unwrap();
         job.on.set_density(&cx, &job.physical).unwrap();
         let mut vibration = job.vibration.take().unwrap();
         let [known, found] = [1, AFRESH].map(|number| {

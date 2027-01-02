@@ -107,6 +107,7 @@ The computations.
 | `bodies.rs` | `Bodies`: what hangs together; `around`: which nodes are at the bodies that something acts on. |
 | `problem.rs` | What is solved: `Problem`, `Material`, `Zone`, `FaceSpring`, `Contact`, `Turning`, `Parameters`. |
 | `discretization.rs` | `Discretization`, the trait between optimizer and solvers; `Grid`, `Mesh`, `Volumes`. |
+| `discretization/under_loads.rs` | Tests of a change of the load under the same density, for grids and meshes. |
 | `opt.rs` | `Optimization`: the loop as a job (`on_grid`, `on_mesh`), `solid` for stress, `place_density`, `displace` and `displace_roughly` for the outside; `State`. |
 | `opt/analysis.rs` | `analyze`: densities, displacement, compliance and volume of the current design, with derivatives; `Analysis`. |
 | `opt/evaluate.rs` | `evaluate`: compliance, volume and, on request, the stress of a design from outside, with derivatives; `Evaluation`. |
@@ -128,6 +129,8 @@ The computations.
 | `grid.rs` | `Cubes`: a grid of cubes as a `Discretization`. |
 | `grid/elasticity.rs` | `Elasticity`: stiffness times displacement without a matrix. |
 | `grid/multigrid.rs` | `Multigrid` for it, `cycle_twice`. |
+| `grid/multigrid/kept.rs` | Keeps its matrices for each way to hold the part while the density stays: `swap_with_matrices`. |
+| `grid/others.rs` | `Other`: what changes on a share with the load its planes have to hold; `hold_as`. |
 | `grid/stencil.rs` | The matrices of the coarser grids, `Stencil`: `assemble`, `multiply`, `invert_diagonal`. |
 | `grid/coarsen.rs` | `Coarsening`: from one grid to the next coarser one. |
 | `grid/filter.rs` | `Filter` of the density. |

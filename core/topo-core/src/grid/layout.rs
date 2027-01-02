@@ -338,8 +338,10 @@ impl Layout {
     /// Calls `task(j, k)` for every row of cells. Rows that run at the same time have no node in common, and the rows
     /// around a node always come in the same order. `cost` is roughly the nanoseconds per cell.
     pub fn cell_rows(&self, pool: &Pool, cost: usize, task: &(dyn Fn(usize, usize) + Sync)) {
-        let t = self.tile;
         let [_, ny, nz] = self.cells;
+        // Rows in a tile find each other's nodes in the cache, which hardly counts beside cells this expensive. They are those of the coarser grids,
+        // where there may be a single tile for all threads.
+        let t = if cost < 10_000 { self.tile } else { 1 };
         // Less work than this is not worth waking another thread for.
         let grain = if self.cell_len * cost < 40_000 { usize::MAX } else { 1 };
         for color in 0..4 {
@@ -420,11 +422,12 @@ mod tests {
     #[test]
     fn rows_at_the_same_time_share_no_node() {
         let pool = NativePool::new(4).unwrap();
-        for cells in [[1, 1, 1], [7, 9, 1], [8, 13, 21], [3, 17, 40]] {
+        let all = [[1, 1, 1], [7, 9, 1], [8, 13, 21], [3, 17, 40]];
+        for (cells, cost) in all.iter().flat_map(|cells| [(*cells, 1000), (*cells, 10_000)]) {
             let layout = Layout::new(cells).unwrap();
             let users: Vec<AtomicU32> = (0..layout.len).map(|_| AtomicU32::new(0)).collect();
             let seen = Mutex::new(vec![]);
-            layout.cell_rows(&pool, 1000, &|j, k| {
+            layout.cell_rows(&pool, cost, &|j, k| {
                 for row in layout.beam(0, j, k).unwrap().around {
                     assert_eq!(
                         users[row].fetch_add(1, SeqCst),

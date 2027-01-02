@@ -35,7 +35,7 @@ const MOST_ROUNDS: usize = 300;
 const DOUBTFUL: usize = 30;
 /// What is still wrong with a movement, relative to its value: that is off by less, by about the square of this without close neighbors. Of
 /// many values within a few percent of each other more could take a mixture for one of them.
-const EXACT: f64 = 0.003;
+pub const EXACT: f64 = 0.003;
 /// For the solver: a single step for each force, which misses up to half of the movement. To solve for a tenth takes two to five times as long in
 /// all, as the search makes up for what is missing with hardly more forces.
 const AT_ONCE: f64 = 1.0;

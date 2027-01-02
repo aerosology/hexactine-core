@@ -266,15 +266,15 @@ impl Optimization {
         let mut full = vec![0.0; lightest.of_loads.len()];
         if let Some(vibration) = &mut self.vibration {
             let contact = contact_of(&self.state.contact, loads, 0);
-            self.on.set_load(0);
+            self.on.set_load(0)?;
             self.on.set_contact(contact);
             self.on.set_density(cx, &self.physical)?;
             let densities = [&self.physical[..], &self.slope];
             full.push(vibration.of_design(cx, &mut *self.on, densities, 0)?.slowest);
         }
         for n in 0..loads {
-            let holds_other = self.on.set_load(n);
-            if n == 0 || holds_other || !self.state.contact.is_empty() {
+            self.on.set_load(n)?;
+            if n == 0 || !self.state.contact.is_empty() {
                 self.on.set_contact(contact_of(&self.state.contact, loads, n));
                 self.on.set_density(cx, &self.physical)?;
             }

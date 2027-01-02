@@ -16,7 +16,7 @@ This folder is under the MIT license.
 The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/1.19.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/1.19.1/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 

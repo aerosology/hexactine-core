@@ -55,10 +55,10 @@ struct Supports {
     sheet: Option<Sheet<3>>,
     /// Set up where it is needed first, as a cancel can reach it there.
     multigrid: Option<Multigrid<3, 6>>,
+    /// Whether it has the current density
+    on_levels: bool,
     /// Those of the multigrid method for the design, while it has the solid part.
     estimates: Option<Estimates<3, 6>>,
-    /// Whether `multigrid` had the solid part last, or has it next
-    is_solid: bool,
 }
 
 pub struct Free {
@@ -96,10 +96,10 @@ pub struct Free {
     supported: Vec<[bool; 3]>,
     physical: Vec<f64>,
     matrix: Vec<[[f64; 3]; 3]>,
+    /// Whether it is that of the current density and `supports`
+    is_assembled: bool,
     /// In single precision, for `sheet`: the right-hand side and the solution
     single: [Vector32; 2],
-    /// Whether it has the current density.
-    on_levels: bool,
     /// Three components per place.
     gradients: Gradients<1>,
 }
@@ -399,8 +399,8 @@ impl Free {
                 planes,
                 sheet,
                 multigrid: None,
+                on_levels: false,
                 estimates: None,
-                is_solid: false,
             })
         };
         let supports = supports_as(0, by_load.first().map_or(&[], |images| images))?;
@@ -420,7 +420,7 @@ impl Free {
             others,
             by_load: numbers,
             single: [try_vec([0.0; 3], of_sheet)?, try_vec([0.0; 3], of_sheet)?],
-            on_levels: false,
+            is_assembled: false,
             stiffness,
             shear: problem.material.shear() / mesh.length,
             faces,
@@ -486,6 +486,7 @@ impl Free {
     }
 
     fn assemble(&mut self, pool: &Pool) {
+        self.is_assembled = true;
         change(pool, [&mut self.matrix], |_, [matrix]| matrix.fill([[0.0; 3]; 3]));
         let matrix = Parts::new(&mut self.matrix);
         let mesh = &self.mesh;
@@ -586,10 +587,10 @@ impl Free {
         self.physical = own;
         self.assemble(cx.pool);
         cx.check_cancelled()?;
-        if let Some(sheet) = &mut self.supports.sheet {
-            sheet.forget();
+        for own in self.others.iter_mut().chain([&mut self.supports]) {
+            own.sheet.iter_mut().for_each(Sheet::forget);
+            own.on_levels = false;
         }
-        self.on_levels = false;
         Ok(())
     }
 
@@ -603,10 +604,16 @@ impl Free {
             };
             self.supports.multigrid = Some(Multigrid::new(cx, graph, SMOOTHING, &held, &nodes)?);
         }
-        if let Some(multigrid) = &mut self.supports.multigrid {
+        let (own, is_solid) = (&mut self.supports, self.material.solid_above.is_some());
+        if let Some(multigrid) = &mut own.multigrid {
+            if is_solid && own.estimates.is_none() {
+                own.estimates = Some(multigrid.forget()?);
+            } else if let Some(mut estimates) = own.estimates.take_if(|_| !is_solid) {
+                multigrid.swap(&mut estimates);
+            }
             multigrid.update(cx, &self.matrix)?;
         }
-        self.on_levels = true;
+        own.on_levels = true;
         Ok(())
     }
 
@@ -655,14 +662,14 @@ impl Free {
             if let Some(multigrid) = &mut self.supports.multigrid {
                 multigrid.scale_estimates(RAISED);
             }
-            self.on_levels = false;
+            self.supports.on_levels = false;
         }
         Ok(done + self.solve_on_levels(cx, Preconditioner::Rough, tolerance)?)
     }
 
     fn solve_on_levels(&mut self, cx: &Context<'_>, kind: Preconditioner, tolerance: f64) -> Result<usize, JobError> {
         let pool = cx.pool;
-        if !self.on_levels {
+        if !self.supports.on_levels {
             self.update_levels(cx)?;
         }
         let Some(multigrid) = &mut self.supports.multigrid else {
@@ -695,8 +702,11 @@ impl Free {
         )
     }
 
-    /// The load and the start into `gradients`, by place, in the frames and without unit
+    /// The load and the start into `gradients`, by place, in the frames and without unit, and the matrix if others held the part before
     fn take_in(&mut self, pool: &Pool, f: &[f64], u: &[f64]) {
+        if !self.is_assembled {
+            self.assemble(pool);
+        }
         let (stiffness, held, planes) = (self.stiffness, &self.supports.held, &self.supports.planes);
         let node = &self.mesh.node;
         for (to, from, factor) in [(&mut self.gradients.b, f, 1.0), (&mut self.gradients.x, u, stiffness)] {
@@ -822,23 +832,10 @@ impl Discretization for Free {
     }
 
     fn set_density(&mut self, cx: &Context<'_>, physical: &[f64]) -> Result<(), JobError> {
-        let own = &mut self.supports;
-        if let (Some(multigrid), true) = (&mut own.multigrid, own.is_solid) {
-            match own.estimates.take() {
-                Some(mut estimates) => multigrid.swap(&mut estimates),
-                // The solid part came first.
-                None => drop(multigrid.forget()?),
-            }
-        }
-        own.is_solid = false;
         self.update(cx, physical, None)
     }
 
     fn set_solid(&mut self, cx: &Context<'_>, physical: &[f64], level: f64) -> Result<(), JobError> {
-        if let (Some(multigrid), None) = (&mut self.supports.multigrid, &self.supports.estimates) {
-            self.supports.estimates = Some(multigrid.forget()?);
-        }
-        self.supports.is_solid = true;
         self.update(cx, physical, Some(level))
     }
 
@@ -878,16 +875,15 @@ impl Discretization for Free {
         Ok(self.stiffness * energy)
     }
 
-    fn set_load(&mut self, number: usize) -> bool {
-        if self.others.is_empty() {
-            return false;
+    fn set_load(&mut self, number: usize) -> Result<(), JobError> {
+        if !self.others.is_empty() {
+            let wanted = *of_load(&self.by_load, number);
+            if let Some(other) = self.others.iter_mut().find(|other| other.number == wanted) {
+                std::mem::swap(&mut self.supports, other);
+                self.is_assembled = false;
+            }
         }
-        let wanted = *of_load(&self.by_load, number);
-        let Some(other) = self.others.iter_mut().find(|other| other.number == wanted) else {
-            return false;
-        };
-        std::mem::swap(&mut self.supports, other);
-        true
+        Ok(())
     }
 
     fn set_contact(&mut self, holds: &[bool]) {

@@ -814,7 +814,7 @@ fn a_single_layer_needs_hardly_any_iterations() {
                 let iterations = on.solve(cx, TOLERANCE, &load, &mut u).unwrap();
                 let name = format!("{axis} {cut:?} {flat} {even} {sprung}: {iterations}");
                 println!("{name}");
-                assert!(!on.on_levels && iterations <= 10, "{name}");
+                assert!(!on.supports.on_levels && iterations <= 10, "{name}");
                 on.supports.sheet = None;
                 on.solve(cx, TOLERANCE, &load, &mut other).unwrap();
                 let most = other.iter().fold(0.0, |most: f64, u| most.max(u.abs()));

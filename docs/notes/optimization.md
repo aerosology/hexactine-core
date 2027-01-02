@@ -258,9 +258,10 @@ the solid part, bit for bit if both series start from the full part.
 - **Symmetry.** The mean is an average over the volume, so a computed share has the same value as the whole. Its derivative is therefore not
   multiplied by the number of copies, in contrast to that of the compliance.
 - **Mirror planes of each load.** With `mirror_each` of `PartInGrid` the computed share is held differently on its planes under each load
-  (`Discretization::set_load`). `analyze` therefore sets the density again after each change, as it does for the contacts of bolts, and everything
-  that is read off for the whole part needs the number of its load. On a grid all loads share the levels of the multigrid method and only exchange what depends on
-  the supports. On a free mesh each different set of conditions on the planes has its own levels, because the aggregation depends on the supports.
+  (`Discretization::set_load`). The density stays, only other contacts of bolts need it to be set again. Everything that is read off for the whole
+  part needs the number of its load. On a grid all loads share the memory for the levels of the multigrid method, which are set up again after each
+  change; only the [kinds of movements](eigenvalues.md) of a search have levels of their own. On a free mesh each different set of conditions on the
+  planes has its own levels, because the aggregation depends on the supports.
 - **Solid part without support.** If the solid part does not carry a load, or the solver does not converge on it, there is no highest stress
   (`not-carried`). The mean of the design still exists.
 - **Loads held without a part.** Nodes with a load count as solid, so a spring or a support right there can hold them without any material of the
