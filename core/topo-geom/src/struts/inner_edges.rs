@@ -18,6 +18,9 @@ const EVEN: f64 = 1e-3;
 const AWAY: f64 = 0.8;
 /// How deep the free ring around the floor of a pocket goes into it, in its radii. If it only touched the floor, no cut would find the line.
 const DEEP: f64 = 0.03;
+/// What is free above the ring as well, which would leave a sharp lip there where a strut is not much higher: from about where the ring is steep up to
+/// the wall, seen from the middle of the ring, outward and out of the pocket, in the same unit. It begins a little within the ring.
+const ROOF: [[f64; 2]; 2] = [[0.87, 0.46], [0.0, 2.0]];
 /// How thick a wall or a floor has to be, in the same unit: as much stays as is taken away.
 const BEHIND: f64 = 2.0;
 /// An edge is looked at once for each radius along it, but in no more and, around a floor, no fewer places than these.
@@ -175,32 +178,52 @@ pub fn inner_edges(part: &Triangles) -> Vec<(InnerEdge, Vec<u32>)> {
 impl InnerEdge {
     /// What struts leave free there, for an edge of this radius. `None` where the sides are narrower than that, something else is in the way, or a support
     /// or a load is on them: `is_taken` tells where one is.
-    fn free(&self, part: &Triangles, round: f64, is_taken: &dyn Fn(Vec3) -> bool) -> Option<Exact> {
+    fn free(&self, part: &Triangles, round: f64, is_taken: &dyn Fn(Vec3) -> bool) -> Option<Vec<Exact>> {
         match self {
             Self::Around { center, way, radius } => {
                 let axes = across(*way);
                 let places = (std::f64::consts::TAU * radius / round)
                     .ceil()
                     .clamp(PLACES[0], PLACES[1]);
-                let has_room = |k: usize| {
+                // Out from the wall and up from the floor, in radii of the edge
+                let at = |k: usize, beside: f64, above: f64| {
                     let angle = std::f64::consts::TAU * k as f64 / places;
                     let out = add(scale(axes[0], cos(angle)), scale(axes[1], sin(angle)));
-                    // Out from the wall and up from the floor, in radii of the edge
-                    let at = |beside: f64, above: f64| {
-                        let off = add(scale(out, radius + beside * round), scale(*way, above * round));
-                        add(*center, off)
-                    };
-                    let free = [at(-1.0 - SLIGHT, 1.0), at(-SLIGHT, 1.0), at(-SLIGHT, 2.0 + SLIGHT)];
-                    let mut wall = [at(1.0 + SLIGHT, 1.0), at(BEHIND, 1.0)].into_iter();
-                    wall.all(|p| part.contains(p))
-                        && !free.into_iter().any(|p| part.contains(p))
-                        && !is_taken(at(0.0, 1.0))
+                    let off = add(scale(out, radius + beside * round), scale(*way, above * round));
+                    add(*center, off)
                 };
-                (*radius > (1.0 + SLIGHT) * round && (0..places as usize).all(has_room)).then(|| Exact::Ring {
-                    center: add(*center, scale(*way, (1.0 - DEEP) * round)),
-                    way: *way,
-                    radius: *radius,
-                    round,
+                // Over the next radius up the wall
+                let is_wall_taken = |k: usize, from: f64| {
+                    let mut up = (0..=10).map(|n| from + 0.1 * f64::from(n));
+                    up.any(|above| is_taken(at(k, 0.0, above)))
+                };
+                let has_room = |k: usize| {
+                    let free = [(-1.0 - SLIGHT, 1.0), (-SLIGHT, 1.0), (-SLIGHT, 2.0 + SLIGHT)];
+                    let mut wall = [1.0 + SLIGHT, BEHIND].into_iter();
+                    wall.all(|beside| part.contains(at(k, beside, 1.0)))
+                        && !free
+                            .into_iter()
+                            .any(|(beside, above)| part.contains(at(k, beside, above)))
+                        && !is_wall_taken(k, 1.0)
+                };
+                let has_roof =
+                    |k: usize| !part.contains(at(k, -SLIGHT, 1.0 + ROOF[1][1])) && !is_wall_taken(k, ROOF[1][1]);
+                (*radius > (1.0 + SLIGHT) * round && (0..places as usize).all(has_room)).then(|| {
+                    let middle = add(*center, scale(*way, (1.0 - DEEP) * round));
+                    let ring = Exact::Ring {
+                        center: middle,
+                        way: *way,
+                        radius: *radius,
+                        round,
+                    };
+                    let roof = Exact::Round {
+                        ends: ROOF.map(|[_, up]| add(middle, scale(*way, up * round))),
+                        radii: ROOF.map(|[out, _]| radius + out * round),
+                        inner: radius - round,
+                        open: [0.0; 2],
+                    };
+                    let has_roof = (0..places as usize).all(has_roof);
+                    if has_roof { vec![ring, roof] } else { vec![ring] }
                 })
             }
             Self::Along { ends, sides } => {
@@ -228,12 +251,12 @@ impl InnerEdge {
                     let more = if part.contains(beyond) { 0.0 } else { sign };
                     add(add(end, scale(way, more)), scale(out, AWAY * round))
                 });
-                Some(Exact::Round {
+                Some(vec![Exact::Round {
                     ends,
                     radii: [round; 2],
                     inner: 0.0,
                     open: [0.0; 2],
-                })
+                }])
             }
         }
     }
@@ -286,7 +309,10 @@ impl Case {
                 .any(|(face, _)| face.within(self.folded(p), SLIGHT * round))
         };
         let all = self.space.inner_edges.iter();
-        let found = all.filter_map(|(edge, beside)| Some((edge.free(part, round, &is_taken)?, beside.clone())));
+        let found = all.flat_map(|(edge, beside)| {
+            let zones = edge.free(part, round, &is_taken).unwrap_or_default();
+            zones.into_iter().map(|zone| (zone, beside.clone()))
+        });
         let (zones, beside): (Vec<Exact>, Vec<Vec<u32>>) = found.unzip();
         let boxes: Vec<(Vec3, Vec3)> = zones.iter().map(Exact::bounds).collect();
         let corners = |n: u32| {
@@ -399,7 +425,9 @@ pub mod tests {
         for scaled in [1.0, 1e-3, 1e3] {
             let part = turned(&POCKET.map(|p| p.map(|x| x * scaled)), [0.0; 3], [0.0, 0.0, 1.0]);
             let free = |round: f64| inner_edges(&part)[0].0.free(&part, round * scaled, &ANYWHERE);
-            let ring = free(0.5).unwrap();
+            let [ring, roof] = &free(0.5).unwrap()[..] else {
+                panic!("no roof")
+            };
             // Along its middle, which goes along the wall, and around that
             let middle = 2.0 + 0.97 * 0.5;
             for (p, off) in [
@@ -415,7 +443,17 @@ pub mod tests {
                 assert!((found / scaled - off).abs() < 1e-9, "{p:?}: {found}");
                 assert!(off == -0.5 || (length(slope) - 1.0).abs() < 1e-9, "{p:?}: {slope:?}");
             }
-            let Exact::Ring { center, .. } = ring else {
+            // Above the ring the wall comes back to where it was.
+            let up = |beside: f64, above: f64| {
+                let p = [3.0 + 0.5 * beside, 0.0, middle + 0.5 * above];
+                [ring, roof].map(|zone| zone.outside(p.map(|x| x * scaled), 0.0).0 < 0.0)
+            };
+            assert_eq!([up(0.9, 0.3), up(0.9, 0.5)], [[true, false], [false; 2]]);
+            assert_eq!(
+                [up(0.3, 1.0), up(0.1, 1.7), up(0.3, 1.7)],
+                [[false, true], [false, true], [false; 2]]
+            );
+            let Exact::Ring { center, .. } = *ring else {
                 panic!("{ring:?}")
             };
             assert!((ring.outside(center, 0.0).0 / scaled - 2.5).abs() < 1e-9);
@@ -482,10 +520,39 @@ pub mod tests {
         ] {
             assert_eq!(rings(line, round, &ANYWHERE), count, "{line:?} {round}");
         }
+        // No higher than the pocket: between the sides of the groove there is none
+        let part = turned(&groove, [0.0; 3], [0.0, 0.0, 1.0]);
+        for (round, zones) in [(1.3, 2), (1.4, 1)] {
+            let all = inner_edges(&part);
+            let free = all.iter().filter_map(|(edge, _)| edge.free(&part, round, &ANYWHERE));
+            assert_eq!(free.map(|zones| zones.len()).min(), Some(zones), "{round}");
+        }
         // Held at its wall on one side
         let is_held = |p: Vec3| p[0] > 2.5 && p[2] > 2.2;
         assert_eq!(rings(&POCKET, 0.5, &is_held), 0);
         assert_eq!(rings(&POCKET, 0.5, &|p| p[2] < 2.2), 1);
+        // A wider pocket above, held at its floor: a load or support keeps its whole face.
+        let seat = |high: f64| {
+            let all = [
+                [3.0, 2.0],
+                [3.0, high],
+                [7.0, high],
+                [7.0, 9.0],
+                [10.0, 9.0],
+                [10.0, 0.0],
+            ];
+            let mut line = vec![[0.0, 0.0]];
+            line.extend(all.into_iter().rev());
+            line.push([0.0, 2.0]);
+            let part = turned(&line, [0.0; 3], [0.0, 0.0, 1.0]);
+            let is_held = |p: Vec3| (p[2] - high).abs() < 0.1 && length([p[0], p[1], 0.0]) > 2.99;
+            let is_lower = |edge: &InnerEdge| matches!(edge, InnerEdge::Around { radius, .. } if *radius < 4.0);
+            let all = inner_edges(&part);
+            let (lower, _) = all.iter().find(|(edge, _)| is_lower(edge)).unwrap();
+            let free = lower.free(&part, 1.0, &is_held);
+            free.map_or(0, |zones| zones.len())
+        };
+        assert_eq!([3.5, 4.2, 4.5, 5.3].map(seat), [0, 1, 1, 2]);
         // A small support on the wall of a wide pocket, wherever it is
         let wide = [
             [0.0, 0.0],
@@ -526,7 +593,7 @@ pub mod tests {
                 panic!("{found:?}")
             };
             assert!((length(sub(ends[1], ends[0])) / scaled - 20.0).abs() < 1e-9);
-            let free = found[0].0.free(&wall, scaled, &ANYWHERE).unwrap();
+            let free = &found[0].0.free(&wall, scaled, &ANYWHERE).unwrap()[0];
             // Its middle is 0.8 in front of the edge and it goes on beyond both ends.
             let off = 0.8 * 0.5f64.sqrt();
             for (p, wanted) in [

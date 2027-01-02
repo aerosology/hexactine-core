@@ -123,7 +123,8 @@ up to 75°. Half this radius would not be sufficient: the stress stays as high a
 
 - **Straight edges** between two flat sides get a channel with a radius of $`\rho = 0.5\, d_{\min}`$. It is 0.4 $`\rho`$ deep on both sides.
 - **The floor of a round pocket,** as for the head of a screw, gets a ring around it, a round bar of radius $`\rho`$ bent to a circle. The floor stays
-  where it is, and the wall moves back by at most $`\rho`$ up to a height of 2 $`\rho`$.
+  where it is, and the wall moves back by at most $`\rho`$. Above the ring it returns to its place along a cone up to a height of 3 $`\rho`$, if nothing
+  of the part, no support and no load is in the way there. Without the cone a strut that is hardly higher than the ring would keep a sharp lip above it.
 
 Nothing is added, so the part never leaves the space of the original one, and a screw head keeps its room. An edge stays sharp where there is no room for
 this: if the sides are not square to each other or narrower than the radius, if the wall or the floor behind is thinner than 2 $`\rho`$, if something else
