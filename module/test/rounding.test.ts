@@ -125,6 +125,19 @@ describe('inner edges', () => {
     }
   });
 
+  it('leave bolt holes the cylinders that they are among curved faces', async () => {
+    const pockets = [{ from: [3, 3.5, -1], to: [3, 3.5, 13], radius: 1.5 }] as const;
+    const facesOf = async (more: Partial<JobSpec<'save-result'>>) => {
+      const { faces, rounded, volume } = await save(low, { format: 'step', smooth: true, pockets, ...more });
+      return { count: faces.ofResult, rounded, volume };
+    };
+    const held = trianglesAt(part(1), isInHole);
+    expect(await facesOf({ round: 1, held })).toEqual({ ...await facesOf({ held }), rounded: 0 });
+    // The round edge itself adds the ring and its cone.
+    const [sharp, round] = [await facesOf({}), await facesOf({ round: 1 })];
+    expect(round).toMatchObject({ count: sharp.count + 2, rounded: 1 });
+  });
+
   it('are as round in a STEP file of a hole with few corners as in STL', async () => {
     for (const format of ['stl', 'step'] as const) expect(await save(low, { surface: part(1, 20), format, smooth: format === 'step', round: 1 })).toMatchObject({ rounded: 1, sharp: 0 });
   });

@@ -102,17 +102,22 @@ export function takenBy(cutter: ManifoldToplevel, { points, triangles }: Surface
   }
 }
 
-/** `wanted`: of `takenBy`. OpenCascade may leave one out without any other sign; then there is none. */
+/** `wanted`: of `takenBy`. Null where OpenCascade fails or leaves one out, which it does without any other sign. */
 export function withoutHollows(kernel: OcctKernel, whole: Shape, hollows: readonly Hollow[], wanted: readonly number[]): Shape | null {
   let solid = whole;
   let volume = kernel.getVolume(whole);
   const exact = EXACT * volume;
-  for (const [n, hollow] of hollows.entries()) {
-    solid = kernel.cut(solid, zoneInStep(kernel, hollow));
-    const left = kernel.getVolume(solid);
-    const [taken, share] = [volume - left, wanted[n] ?? 0];
-    if (taken < LEAST * share - exact || taken > MOST * share + exact) return null;
-    volume = left;
+  try {
+    for (const [n, hollow] of hollows.entries()) {
+      solid = kernel.cut(solid, zoneInStep(kernel, hollow));
+      const left = kernel.getVolume(solid);
+      const [taken, share] = [volume - left, wanted[n] ?? 0];
+      if (taken < LEAST * share - exact || taken > MOST * share + exact) return null;
+      volume = left;
+    }
+    return kernel.isValid(solid) ? solid : null;
+  } catch (e) {
+    if (e instanceof Error && e.name === 'OcctError' && (e as Error & { code: string }).code !== 'OUT_OF_MEMORY') return null;
+    throw e;
   }
-  return kernel.isValid(solid) ? solid : null;
 }

@@ -91,16 +91,21 @@ impl InnerEdge {
 /// Edges that meet at open ends, such as those around a rib on a plate. All of a group get the same radius: a channel that goes on beyond its end would
 /// otherwise end as a notch beside a smaller one.
 fn meeting(edges: &[InnerEdge], part: &Triangles, round: f64) -> Vec<Vec<usize>> {
-    let mut at: HashMap<Key, Vec<usize>> = HashMap::new();
-    for (n, edge) in edges.iter().enumerate() {
+    let open_ends = |edge: &InnerEdge| -> Vec<Key> {
         let InnerEdge::Along { ends, .. } = edge else {
-            continue;
+            return vec![];
         };
-        for (end, is_open) in ends.iter().zip(edge.open(part, SMALLER[2] * round)) {
-            if is_open {
-                at.entry(key(*end)).or_default().push(n);
-            }
-        }
+        let open = edge.open(part, SMALLER[2] * round);
+        ends.iter()
+            .zip(open)
+            .filter(|(_, is_open)| *is_open)
+            .map(|(end, _)| key(*end))
+            .collect()
+    };
+    let ends: Vec<Vec<Key>> = edges.iter().map(open_ends).collect();
+    let mut at: HashMap<Key, Vec<usize>> = HashMap::new();
+    for (n, ends) in ends.iter().enumerate() {
+        ends.iter().for_each(|end| at.entry(*end).or_default().push(n));
     }
     let (mut is_known, mut groups) = (vec![false; edges.len()], vec![]);
     for first in 0..edges.len() {
@@ -110,12 +115,10 @@ fn meeting(edges: &[InnerEdge], part: &Triangles, round: f64) -> Vec<Vec<usize>>
         is_known[first] = true;
         let (mut group, mut next) = (vec![first], 0);
         while next < group.len() {
-            if let InnerEdge::Along { ends, .. } = &edges[group[next]] {
-                for n in ends.iter().filter_map(|end| at.get(&key(*end))).flatten() {
-                    if !is_known[*n] {
-                        is_known[*n] = true;
-                        group.push(*n);
-                    }
+            for n in ends[group[next]].iter().flat_map(|end| &at[end]) {
+                if !is_known[*n] {
+                    is_known[*n] = true;
+                    group.push(*n);
                 }
             }
             next += 1;

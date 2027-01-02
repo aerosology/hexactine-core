@@ -26,6 +26,8 @@ export interface CutResult {
   readonly uncut: Surface;
   /** With `hollows`: the part that it was cut with, one body where bodies touch. */
   readonly sides?: Surface;
+  /** With at least one of them: the part with them, but with its pockets still filled, which are known as cylinders. */
+  readonly rounded?: Surface;
 }
 
 export interface CutSpec {
@@ -219,6 +221,7 @@ export function cutResult(cutter: ManifoldToplevel, { result, part, deviation, h
       faces: { ofResult: left[0].size, ofPart: left[1].size },
       uncut,
       ...(hollows && { sides: meshOf(limits).surface }),
+      ...(rounding.length > 0 && { rounded: meshOf(keep(sides.subtract(keep(Solid.union(rounding))))).surface }),
     };
   } catch (e) {
     if (e instanceof cutter.ManifoldError) throw issue('bad-input', `the part has no clear inside and outside, so nothing can be cut with it (${e.message})`);

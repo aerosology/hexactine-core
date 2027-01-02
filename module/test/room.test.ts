@@ -141,6 +141,23 @@ it('a hundred holes need neither much memory nor minutes', () => {
   expect(cut.faces.ofResult).toBeLessThan(20); // those of the hollows count as sides of the part
 }, 60_000);
 
+it('where OpenCascade fails the edges stay sharp, but not without memory', async () => {
+  const kernel = await OcctKernel.init();
+  const { hollows, sides } = roundedIn(block(), 1);
+  const cut = (code: string) => {
+    vi.spyOn(kernel, 'cut').mockImplementationOnce(() => {
+      throw Object.assign(new Error('failed'), { name: 'OcctError', code });
+    });
+    return withoutHollows(kernel, kernel.makeBox(20, 20, 20), hollows, takenBy(cutter, sides, hollows));
+  };
+  expect(cut('OPERATION_FAILED')).toBeNull();
+  expect(() => cut('OUT_OF_MEMORY')).toThrow('failed');
+});
+
+it('a wall that is very thin against the radius stays as it is', () => {
+  for (const round of [100, 280, 400]) expect(roundedIn(angle(), round)).toMatchObject({ rounded: 0, sharp: 1 });
+});
+
 it('a hole of few triangles stays sharp where the ring would miss its edge', () => {
   const hole = (sides: number, radius: number) => box([-80, -80, 0], [80, 80, 20]).subtract(cutter.Manifold.cylinder(20, radius, radius, sides).translate([0, 0, 8]));
   const of = (sides: number, radius: number, round: number) => {
@@ -175,6 +192,10 @@ it('a rib on a larger plate and oblique ends leave room', () => {
     const end = box([-100, 0, -100], [100, 100, 100]).rotate([tilt, 0, 0]).translate([0, 50, 8]);
     expect(roundedIn(angle(90).subtract(end), 2)).toMatchObject({ rounded: 1, sharp: 0, radii: [2] });
   }
+  // A slot right behind the channel would leave a web as thin as paper.
+  const tilted = box([-100, 0, -100], [100, 100, 100]).rotate([-10, 0, 0]).translate([0, 50, 0]);
+  const slotted = plate.subtract(box([20, 52.11, -20], [50, 56, 20])).add(box([30, 10, -1], [40, 60, 20]).subtract(tilted));
+  expect(roundedIn(slotted, 2).radii.sort()).toEqual([1, 1, 1, 2, 2, 2, 2]); // and the corners of the slot
   // Another block right behind the open end would be cut.
   expect(roundedIn(angle().add(box([0, 61, 0], [40, 70, 40])), 2).radii).not.toEqual([2]);
 });

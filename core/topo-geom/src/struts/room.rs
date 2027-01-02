@@ -15,6 +15,10 @@ const ON: f64 = 0.03;
 const THICK: f64 = 2.0 - ON;
 /// How far anything else of the part, a support or a load is from the middle of the hollow
 const CLEAR: f64 = 1.05;
+/// So far beyond an open end it looks: a channel goes on by one, and no hole may begin right behind it.
+const PAST: f64 = 1.5;
+/// The sine of an angle below which a point lies on a line
+const STRAIGHT: f64 = 1e-9;
 /// Pieces of a round edge for each radius of the hollow along it
 const PIECES: f64 = 8.0;
 /// Of corners from a cylinder, in its radii: coordinates of files are in single precision.
@@ -68,7 +72,8 @@ fn off(polygon: &[Seen], middle: [f64; 2]) -> f64 {
         };
         least = least.min(length([p[0] + t * way[0], p[1] + t * way[1], 0.0]));
         let side = p[0] * way[1] - p[1] * way[0];
-        (left, right) = (left || side > 0.0, right || side < 0.0);
+        let slight = STRAIGHT * length([p[0], p[1], 0.0]) * long.sqrt();
+        (left, right) = (left || side > slight, right || side < -slight);
     }
     // All around it, unless it is seen from its edge
     if left != right { 0.0 } else { least }
@@ -80,8 +85,15 @@ impl Piece {
     }
 
     /// Whether a triangle of the part leaves the hollow around `middle` its place, and enough behind both sides
-    fn is_clear(&self, seen: &[Seen; 3], middle: [f64; 2]) -> bool {
-        let along = clipped(&clipped(seen, 0, 1.0, self.long[1] - ON), 0, -1.0, -self.long[0] - ON);
+    fn is_clear(&self, t: &[Vec3; 3], round: f64, middle: [f64; 2]) -> bool {
+        let seen = self.see(t, round);
+        let along = clipped(&clipped(&seen, 0, 1.0, self.long[1] - ON), 0, -1.0, -self.long[0] - ON);
+        // The back of a wall so thin that it seems to lie on the side
+        let is_back =
+            |side: usize| dot(normal(t), self.axes[side]) < -FRAC_1_SQRT_2 && along.iter().all(|p| p[side].abs() < ON);
+        if !along.is_empty() && (is_back(1) || is_back(2)) {
+            return false;
+        }
         let before = clipped(&clipped(&along, 1, -1.0, -ON), 2, -1.0, -ON);
         off(&before, middle) >= CLEAR
             && [1, 2]
@@ -168,10 +180,11 @@ impl InnerEdge {
                         })
                 };
                 let is_floor = |t: &[Vec3; 3]| t.iter().all(|p| dot(sub(*p, *center), *way).abs() < ON * round);
+                let is_back = |t: &[Vec3; 3]| dot(normal(t), *way) < 0.0;
                 let sides: Vec<_> = part
                     .corners
                     .iter()
-                    .filter(|t| is_near(t) && !is_wall(t) && !is_floor(t))
+                    .filter(|t| is_near(t) && !is_wall(t) && (!is_floor(t) || is_back(t)))
                     .collect();
                 let taken: Vec<_> = taken
                     .iter()
@@ -180,7 +193,7 @@ impl InnerEdge {
                     .collect();
                 let has_room = |middle: [f64; 2]| {
                     pieces.iter().all(|piece| {
-                        sides.iter().all(|t| piece.is_clear(&piece.see(t, round), middle))
+                        sides.iter().all(|t| piece.is_clear(t, round, middle))
                             && taken.iter().all(|t| piece.is_free(&piece.see(t, round), middle))
                     })
                 };
@@ -200,7 +213,7 @@ impl InnerEdge {
                     long,
                 };
                 let own = piece([0.0, to]);
-                let beyond = [piece([-CLEAR, -ON]), piece([to + ON, to + CLEAR])];
+                let beyond = [piece([-PAST, -ON]), piece([to + ON, to + PAST])];
                 // The side of the part that an open end lies in, which the channel runs out of
                 let is_end = |t: &[Vec3; 3]| {
                     let along = dot(normal(t), way);
@@ -213,10 +226,10 @@ impl InnerEdge {
                     let is_out = |axis: usize, least: f64, most: f64| {
                         seen.iter().all(|p| p[axis] < least) || seen.iter().all(|p| p[axis] > most)
                     };
-                    if is_out(0, -CLEAR, to + CLEAR) || is_out(1, -3.0, 4.0) || is_out(2, -3.0, 4.0) {
+                    if is_out(0, -PAST, to + PAST) || is_out(1, -3.0, 4.0) || is_out(2, -3.0, 4.0) {
                         return true;
                     }
-                    (is_end(t) || own.is_clear(&seen, middle))
+                    (is_end(t) || own.is_clear(t, round, middle))
                         && beyond
                             .iter()
                             .zip(open)
@@ -233,5 +246,22 @@ impl InnerEdge {
                 self.channel(round, open).map(|channel| vec![channel])
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_triangle_on_a_line_through_the_middle_is_as_far_away_as_its_end() {
+        let middle = [0.57, 0.57];
+        for k in 1..500 {
+            let angle = 0.01 * f64::from(k);
+            let at = |far: f64| [far, middle[0] + far * cos(angle), middle[1] + far * sin(angle)];
+            let far = off(&[at(2.0), at(3.1), at(5.3)], middle);
+            assert!((far - 2.0).abs() < 1e-9, "{k}: {far}");
+        }
+        assert_eq!(off(&[[0.0; 3], [0.0, 3.0, 0.0], [0.0, 0.0, 3.0]], middle), 0.0);
     }
 }

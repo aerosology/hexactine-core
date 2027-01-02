@@ -103,12 +103,17 @@ export async function createSaving(
     const ofStruts = format === 'step' ? struts : undefined;
     const spec = { result: around, part, deviation: ofStruts || isCurved ? 0 : deviation, held, loaded, moved, pockets };
     let rounding = cutRounded(cutter, spec, round === undefined || struts ? null : (sides) => hollowsIn(sides, around, round));
-    if (kernel && rounding.hollows.length > 0 && (original || isCurved)) {
-      // A file of flat faces has every triangle of theirs.
-      const isSmall = Boolean(original) || rounding.cut.faces.ofResult + rounding.cut.faces.ofPart <= MOST.faces;
-      const rounded = isSmall && withoutHollows(kernel, wholeIn(kernel), rounding.hollows, takenBy(cutter, rounding.sides, rounding.hollows));
-      if (rounded) whole = rounded;
-      else rounding = { ...rounding, cut: cutResult(cutter, spec), hollows: [], rounded: 0, sharp: rounding.rounded + rounding.sharp };
+    if (kernel && rounding.hollows.length > 0) {
+      const { faces: { ofResult, ofPart } } = rounding.cut;
+      let isRound: boolean;
+      if (original || isCurved) {
+        // Without a STEP file of it, each triangle of the part is a face.
+        const isSmall = Boolean(original) || part.triangles.length / 3 <= MOST.faces;
+        const rounded = isSmall ? withoutHollows(kernel, wholeIn(kernel), rounding.hollows, takenBy(cutter, rounding.sides, rounding.hollows)) : null;
+        if (rounded) whole = rounded;
+        isRound = rounded !== null;
+      } else isRound = ofResult + ofPart <= MOST.faces;
+      if (!isRound) rounding = { ...rounding, cut: cutResult(cutter, spec), hollows: [], rounded: 0, sharp: rounding.rounded + rounding.sharp };
     }
     const { cut } = rounding;
     const { surface, kept, loose, joined, faces } = cut;
