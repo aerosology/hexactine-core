@@ -168,7 +168,7 @@ cuts gets it as well, although the cut is flat.
 
 In a bracket the stress was compared with that of tetrahedra of second order at the 60 places where it was highest. Their edges were half a diameter long, and
 a fifth of a diameter at the highest places. Without the factor the stress there was up to 1.45 times as high as calculated, with it up to 1.15 times. The
-highest one of all was 5 to 7 % above `highest`, so the allowed stress should leave as much room. `highest` contains
+highest one of all was 5 to 9 % above `highest`, so the allowed stress should leave as much room. `highest` contains
 this factor, the stress at the points of the surface does not.
 
 ## STEP file
