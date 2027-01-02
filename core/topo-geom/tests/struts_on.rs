@@ -421,8 +421,160 @@ fn stress_beside_a_support_counts_at_none_of_its_images() {
         }
         for [x, y, _] in feet {
             let learned = learned([x, y, 30.0]);
-            assert!(!learned.holds && learned.stress == 1000.0, "{learned:?}");
+            assert!(!learned.holds && (learned.stress - 1000.0).abs() < 1e-3, "{learned:?}");
         }
+    });
+}
+
+/// The cells are too coarse there for the stress of a round edge, the less the finer they are.
+#[test]
+fn stress_beside_an_inner_edge_counts_more() {
+    // Without what is above 50 beyond x = 18
+    let line = [
+        [-20.0, 0.0],
+        [20.0, 0.0],
+        [20.0, 50.0],
+        [18.0, 50.0],
+        [18.0, 60.0],
+        [-20.0, 60.0],
+    ];
+    let at_y = |y: f64, [x, z]: [f64; 2]| [x, y, z];
+    let mut sides: Vec<[[f64; 3]; 3]> = vec![];
+    for (k, a) in line.into_iter().enumerate() {
+        let b = line[(k + 1) % line.len()];
+        let [low, high] = [-20.0, 20.0];
+        sides.push([at_y(low, a), at_y(high, b), at_y(low, b)]);
+        sides.push([at_y(low, a), at_y(high, a), at_y(high, b)]);
+    }
+    // All corners can be seen from the one at the inner edge.
+    for k in 4..8 {
+        let [a, b] = [line[k % 6], line[(k + 1) % 6]];
+        sides.push([at_y(-20.0, line[3]), at_y(-20.0, a), at_y(-20.0, b)]);
+        sides.push([at_y(20.0, line[3]), at_y(20.0, b), at_y(20.0, a)]);
+    }
+    let surface = open("", &text(&sides)).unwrap().surface;
+    let conditions = [
+        held(at(&surface, 0.0)),
+        force(at(&surface, HEIGHT), [0.0, 0.0, -2000.0], Per::Total),
+    ];
+    with(|cx| {
+        for (fine, more) in [(1.0 / 3.0, 4.0 / 3.0), (1.0 / 12.0, 13.0 / 12.0)] {
+            let learned = |at: [f64; 3]| {
+                let struts = bars(&surface, &conditions, &[], 1.0, cx).unwrap();
+                let mut design = Design::new(struts, WANTED).unwrap();
+                while design.step(cx).unwrap() == Status::Running {}
+                let cell = fine * design.thinnest();
+                design.learn(1.0, cell, &[at], &[250.0], cx).unwrap()
+            };
+            let [at_edge, beside, far] = [[18.0, 3.0, 50.0], [17.8, 3.0, 50.2], [12.0, 12.0, 30.0]].map(learned);
+            assert!((at_edge.stress / 250.0 - more).abs() < 1e-12, "{at_edge:?}");
+            assert_eq!((beside.stress, beside.holds), (at_edge.stress, more < 1.2));
+            assert!(far.holds && (far.stress - 250.0).abs() < 1e-3, "{far:?}");
+        }
+    });
+}
+
+/// The cells are too coarse there as well.
+#[test]
+fn stress_in_a_throat_between_struts_counts_more() {
+    let surface = block();
+    let conditions = [
+        held(at(&surface, 0.0)),
+        force(at(&surface, HEIGHT), [0.0, 0.0, -2000.0], Per::Total),
+    ];
+    with(|cx| {
+        let struts = || {
+            let struts = bars(&surface, &conditions, &[], 1.0, cx).unwrap();
+            let mut layout = whole(&struts.layout, struts.case.planes).layout;
+            // All four upright struts end in the middle of the upper side.
+            for p in &mut layout.joints {
+                p[2] += HEIGHT / 2.0;
+                if p[2] > HEIGHT / 2.0 {
+                    (p[0], p[1]) = (0.0, 0.0);
+                }
+            }
+            let mut design = Design::new(struts.with(layout).unwrap(), WANTED).unwrap();
+            while design.step(cx).unwrap() == Status::Running {}
+            design
+        };
+        let points = struts().solid(cx).unwrap().points;
+        // By which share the stress counts more with cells of this size, in diameters of the thinnest strut
+        let more = |fine: f64, is_it: &dyn Fn(&[f64; 3]) -> bool| {
+            let points: Vec<_> = points.iter().copied().filter(is_it).collect();
+            let (mut design, stress) = (struts(), vec![250.0; points.len()]);
+            let cell = fine * design.thinnest();
+            design.learn(1.0, cell, &points, &stress, cx).unwrap().stress / 250.0 - 1.0
+        };
+        // Where two struts part, a little wider than half a strut's diameter, nearer to the joint, and on the struts
+        let throat = more(1.0 / 3.0, &|p| p[1].abs() < 0.3 && p[2] > 30.0);
+        assert!((0.3..0.3334).contains(&throat), "{throat}");
+        let beside = [1.0 / 3.0, 1.0 / 12.0].map(|fine| more(fine, &|p| (p[2] - 55.5).abs() < 0.5));
+        assert!((0.05..0.3).contains(&beside[0]), "{beside:?}");
+        assert!((beside[0] / beside[1] - 4.0).abs() < 1e-6, "{beside:?}");
+        let strut = more(1.0 / 3.0, &|p| p[0] > 3.0 && (p[2] - 30.0).abs() < 1.0);
+        assert!(strut.abs() < 0.004, "{strut}");
+    });
+}
+
+/// Like the free channel along an inner edge, an empty zone makes a notch there.
+#[test]
+fn stress_where_an_empty_zone_cuts_a_strut_counts_more() {
+    let surface = block();
+    let empty = Body::Cylinder {
+        from: [0.0, 0.0, 20.0],
+        to: [0.0, 0.0, 40.0],
+        radius: 3.0,
+    };
+    let conditions = [
+        held(at(&surface, 0.0)),
+        force(at(&surface, HEIGHT), [0.0, 0.0, -2000.0], Per::Total),
+        zone(empty, Zone::Void),
+    ];
+    with(|cx| {
+        let learned = |x: f64| {
+            let mut design = Design::new(bars(&surface, &conditions, &[], 1.0, cx).unwrap(), WANTED).unwrap();
+            while design.step(cx).unwrap() == Status::Running {}
+            let cell = design.thinnest() / 3.0;
+            design.learn(1.0, cell, &[[x, 0.0, 30.0]], &[250.0], cx).unwrap().stress
+        };
+        assert!((learned(3.0) / 250.0 - 4.0 / 3.0).abs() < 1e-12);
+        assert!((learned(3.5) - 250.0).abs() < 1e-3);
+    });
+}
+
+/// Otherwise a thick joint goes around the end of a zone, and no smooth face fits it.
+#[test]
+fn zones_go_on_beyond_the_part_farther_than_the_thickest_joint() {
+    let surface = block();
+    let corner = FaceCondition::Within {
+        spot: Spot::Ball {
+            center: [12.0, 12.0, HEIGHT],
+            radius: 5.0,
+        },
+        condition: Box::new(force(at(&surface, HEIGHT), [0.0, 0.0, -20_000.0], Per::Total)),
+    };
+    let conditions = [
+        held(at(&surface, 0.0)),
+        force(at(&surface, HEIGHT), [0.0, 0.0, -20.0], Per::Total),
+        corner,
+        zone(
+            Body::Cylinder {
+                from: [12.0, 12.0, 50.0],
+                to: [12.0, 12.0, HEIGHT],
+                radius: 5.0,
+            },
+            Zone::Solid,
+        ),
+    ];
+    with(|cx| {
+        let mut design = Design::new(bars(&surface, &conditions, &[], 1.0, cx).unwrap(), WANTED).unwrap();
+        while design.step(cx).unwrap() == Status::Running {}
+        let form = design.form().unwrap();
+        let widest = form.rods.iter().map(|rod| rod.widest()).fold(0.0, f64::max);
+        assert!(widest > 2.0 * design.thinnest(), "{widest}");
+        let top = form.zones.iter().flatten().map(|zone| zone.beyond().bounds().1[2]);
+        let top = top.fold(f64::NEG_INFINITY, f64::max) + form.middle[2] - HEIGHT;
+        assert!(top > widest + 0.5 * design.thinnest(), "{top} {widest}");
     });
 }
 
@@ -460,6 +612,82 @@ fn stress_at_a_load_beside_a_support_counts() {
             design.learn(1.0, 0.3, &[[x, 12.0, 0.0]], &[1000.0], cx).unwrap().stress
         };
         assert_eq!([learned(12.0), learned(19.0)], [0.0, 1000.0]);
+    });
+}
+
+/// A round block with a pocket from above, and four upright bars right behind the wall of it, which have to become far thicker than the least thickness
+#[test]
+fn struts_have_room_beside_the_round_edge_that_they_get() {
+    const SIDES: usize = 64;
+    let line = [
+        [0.0, 0.0],
+        [26.0, 0.0],
+        [26.0, 60.0],
+        [15.0, 60.0],
+        [15.0, 30.0],
+        [0.0, 30.0],
+    ];
+    let place = |k: usize, [r, z]: [f64; 2]| {
+        let angle = std::f64::consts::TAU * (k % SIDES) as f64 / SIDES as f64;
+        [r * angle.cos(), r * angle.sin(), z]
+    };
+    let mut sides: Vec<[[f64; 3]; 3]> = vec![];
+    for k in 0..SIDES {
+        for ends in line.windows(2) {
+            let [a, b] = [k, k + 1].map(|k| place(k, ends[0]));
+            let [c, d] = [k, k + 1].map(|k| place(k, ends[1]));
+            if ends[0][0] > 0.0 {
+                sides.push([a, b, d]);
+            }
+            if ends[1][0] > 0.0 {
+                sides.push([a, d, c]);
+            }
+        }
+    }
+    let surface = open("", &text(&sides)).unwrap().surface;
+    let conditions = [
+        held(at(&surface, 0.0)),
+        force(at(&surface, HEIGHT), [0.0, 0.0, -2000.0], Per::Total),
+    ];
+    with(|cx| {
+        let struts = bars(&surface, &conditions, &[], 1.0, cx).unwrap();
+        let straight = whole(&struts.layout, struts.case.planes).layout;
+        // With a joint in each bar that can move
+        let mut layout = Layout {
+            bars: vec![],
+            diameters: vec![],
+            added: vec![],
+            ..straight.clone()
+        };
+        for [a, b] in straight.bars {
+            let middle = layout.joints.len();
+            let [p, q] = [a, b].map(|j| straight.joints[j]);
+            layout.joints.push([0.5 * (p[0] + q[0]), 0.5 * (p[1] + q[1]), 1.0]);
+            layout.pads.push(None);
+            layout.bars.extend([[a, middle], [middle, b]]);
+            layout.diameters.extend([2.0; 2]);
+            layout.added.extend([false; 2]);
+        }
+        layout.joints.iter_mut().for_each(|p| p[2] += HEIGHT / 2.0);
+        let mut design = Design::new(struts.with(layout).unwrap(), WANTED).unwrap();
+        while design.step(cx).unwrap() == Status::Running {}
+        for _ in 0..3 {
+            let (thinnest, round) = (design.thinnest(), design.struts.case.space.free.round);
+            assert!(thinnest > 2.0, "{thinnest}");
+            assert!((round / (0.5 * thinnest) - 1.0).abs() < 0.05, "{round} {thinnest}");
+            let found = design.found().unwrap();
+            assert!(found.inside);
+            let cell = thinnest / 3.0;
+            design
+                .learn(found.volume, cell, &[[20.0, 0.0, 10.0]], &[310.0], cx)
+                .unwrap();
+        }
+        // An edge without room for a large radius gets a smaller one later.
+        design.struts.case.round_inner_edges(20.0, cx).unwrap();
+        assert!(design.struts.case.space.free.zones.is_empty());
+        let volume = design.found().unwrap().volume;
+        design.learn(volume, 1.0, &[[20.0, 0.0, 10.0]], &[310.0], cx).unwrap();
+        assert!(!design.struts.case.space.free.zones.is_empty());
     });
 }
 

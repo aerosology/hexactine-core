@@ -5,8 +5,9 @@ use super::form::{Form, in_order};
 use super::frame::Layout;
 use super::read::{Struts, from_line, keep_used_pads};
 use super::search::Search;
+use super::shape::{ROUND, Rod, THROAT};
 use super::size::{Effort, KEPT, Settings, Sized, size};
-use super::solid::{rods, solid};
+use super::solid::{FAR, rods, shape, solid, to_kept};
 use super::space::Space;
 use crate::Surface;
 use crate::scan::bad;
@@ -47,8 +48,17 @@ const GOAL: f64 = 0.96;
 const LOWER: f64 = 0.985;
 /// When a joint is thicker than it has to be
 const IDLE: f64 = 0.85;
-/// How far zones go on beyond the part in what a CAD file is made of, in diameters of the thinnest strut
-const BEYOND: f64 = 1.5;
+/// By this share the stress is higher than calculated where the surface is bent inwards with a radius of one cell, and the less the wider it is. Measured
+/// in a bracket, see `docs/architecture/struts.md`.
+const PER_CELL: f64 = 0.5;
+/// How far from an empty zone that cuts a strut, or from what is free at an edge, the stress is that of a round edge, in its radii
+const AT_EDGE: f64 = 0.25;
+/// At most so many times struts get new sizes because the inner edges became more or less round, until that changes by less than this share.
+const SETTLE: usize = 4;
+const SETTLED: f64 = 0.05;
+/// How far zones go on beyond the part in what a CAD file is made of, farther than the thickest joint reaches, in diameters of the thinnest strut. Where
+/// a joint went around their end, no smooth face would fit.
+const BEYOND: f64 = 1.0;
 /// A zone that sticks out of another one by less than this changes nothing there.
 const HIDDEN: f64 = 0.005;
 
@@ -188,6 +198,7 @@ impl Design {
             wanted,
             ..
         } = self;
+        struts.case.round_inner_edges(THROAT * wanted.least, cx)?;
         let case = &struts.case;
         let loose = || JobError::BadInput("the struts do not hold each other: one more is needed".into());
         // The case is in units of Young's modulus.
@@ -229,6 +240,29 @@ impl Design {
         let best = last.filter(|last| last.order(&best).is_le()).unwrap_or(best);
         self.thicker = vec![1.0; best.layout.joints.len()];
         self.now = Some(best);
+        self.settle(FIRST, cx)
+    }
+
+    /// How round inner edges become depends on the thinnest strut, and the struts on what is left free there. The last sizes always belong to what is free.
+    fn settle(&mut self, effort: Effort, cx: &Context<'_>) -> Result<(), JobError> {
+        for _ in 0..SETTLE {
+            let round = THROAT * self.thinnest();
+            let case = &mut self.struts.case;
+            if case.space.inner_edges.is_empty() || (round / case.space.free.round - 1.0).abs() < SETTLED {
+                break;
+            }
+            let was_sharp = case.space.free.zones.is_empty();
+            case.round_inner_edges(round, cx)?;
+            if was_sharp && case.space.free.zones.is_empty() {
+                break;
+            }
+            if let Some(now) = &mut self.now
+                && let Some(next) = size(&self.struts.case, &now.layout, &now.shares, &self.settings, effort, cx)
+            {
+                *now = next;
+            }
+            cx.check_cancelled()?;
+        }
         Ok(())
     }
 
@@ -254,17 +288,21 @@ impl Design {
             ..
         } = &case.space;
         let off = case.space.touching.max(1e-3 * self.thinnest());
-        let beyond = BEYOND * self.thinnest();
+        let rods = rods(case, self.layout(), &self.thicker);
+        let widest = rods.iter().map(Rod::widest).fold(0.0, f64::max);
+        let beyond = widest + BEYOND * self.thinnest();
         let mut zones = in_order(solid, empty, part.as_ref(), off, beyond)?;
         zones.resize(zones.len().max(1), vec![]);
         for plate in plates {
             zones[0].extend(Exact::of(&plate.region, part.as_ref(), beyond)?);
         }
+        // Cut out of the struts before anything that stays solid is joined with them
+        zones.splice(0..0, [vec![], case.space.free.zones.clone()]);
         let form = Form {
             middle: self.struts.middle,
             planes: case.planes,
             struts: self.layout().bars.len(),
-            rods: rods(case, self.layout(), &self.thicker),
+            rods,
             zones: zones
                 .into_iter()
                 .map(|zones| Exact::without_hidden(zones, HIDDEN * self.thinnest()))
@@ -305,13 +343,16 @@ impl Design {
         stress: &[f64],
         cx: &Context<'_>,
     ) -> Result<Learned, JobError> {
-        let fitted = cell / self.thinnest();
+        let thinnest = self.thinnest();
+        let fitted = cell / thinnest;
         self.cell = if fitted < SMALL * CELL { CELL } else { fitted };
         let Some(now) = &mut self.now else {
             return bad("the struts have no size yet");
         };
         let case = &mut self.struts.case;
         let layout = &now.layout;
+        let shape = shape(case, layout, &self.thicker);
+        let boxes = shape.boxes(FAR * ROUND * thinnest);
         let mut radii = vec![0.0f64; layout.joints.len()];
         for (bar, d) in layout.bars.iter().zip(&layout.diameters) {
             bar.iter().for_each(|j| radii[*j] = radii[*j].max(0.5 * d));
@@ -326,10 +367,11 @@ impl Design {
             .filter(|(_, is_loaded)| !is_loaded)
             .map(|(face, _)| face.clone())
             .collect();
+        let round = THROAT * thinnest;
+        let at_most = 1.0 + PER_CELL * cell / round;
         let margin = 0.5 * layout.diameters.iter().fold(0.0f64, |a, b| a.max(*b));
         for (p, stress) in points.iter().zip(stress) {
-            let used = stress / self.wanted.stress;
-            if used < 0.5 && *stress <= highest {
+            if at_most * stress < 0.5 * self.wanted.stress && at_most * stress <= highest {
                 continue;
             }
             // The struts, supports and loads of the share stand for their images.
@@ -340,7 +382,15 @@ impl Design {
             {
                 continue;
             }
-            highest = highest.max(*stress);
+            let is_cut = space.empty.iter().any(|zone| zone.outside(p).0 < AT_EDGE * round);
+            let stress = if is_cut || space.free.outside(p, &[], AT_EDGE * round).is_some() {
+                at_most * stress
+            } else {
+                let bent = shape.bent_inwards(p, &|p| to_kept(case, p).0, &boxes);
+                stress * (1.0 + PER_CELL * cell * bent).min(at_most)
+            };
+            let used = stress / self.wanted.stress;
+            highest = highest.max(stress);
             if used < 0.5 {
                 continue;
             }
@@ -427,6 +477,7 @@ impl Design {
             *now = next;
         }
         cx.check_cancelled()?;
+        self.settle(AGAIN, cx)?;
         Ok(learned)
     }
 }

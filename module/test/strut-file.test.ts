@@ -4,7 +4,9 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { JobSpec, SaveResultResult, Surface, Vec3 } from '../../interface/protocol';
 import type { Struts } from '../../interface/struts';
 import * as api from '../src/wasm/single/topo_wasm';
-import { compact, loadCutter } from '../src/result-mesh';
+import { compact, loadCutter, type Body } from '../src/result-mesh';
+import { isLike } from '../src/step-check';
+import type { Shape } from '../src/step-save';
 import { readShape, shapeInStep } from '../src/strut-shape';
 import { startEngine } from './support/start-engine';
 
@@ -235,6 +237,26 @@ describe('a STEP file of struts', () => {
   });
 });
 
+describe('the faces of a solid', () => {
+  it('are where the triangles of the same part are, or a piece is missing, too much, or not cut', async () => {
+    // A plate of 40 x 20 x 2 with a post of 1 x 1 x 3 on it, two thousandths of its volume
+    const { Manifold: Solid } = await loadCutter();
+    const mesh = Solid.cube([40, 20, 2]).add(Solid.cube([1, 1, 4]).translate(30, 5, 1)).getMesh64();
+    const surface = compact(mesh.vertProperties, mesh.triVerts);
+    const body: Body = { shells: [Array.from({ length: surface.triangles.length / 3 }, (_, t) => t)], volume: NaN, center: [NaN, NaN, NaN] };
+    const solid = (...[from, to]: [Vec3, Vec3]) => kernel.translate(kernel.makeBox(...minus(to, from)), ...from);
+    const plate = solid([0, 0, 0], [40, 20, 2]);
+    const both = kernel.fuseAll([plate, solid([30, 5, 1], [31, 6, 5])]);
+    const cut = (min: Vec3, max: Vec3) => kernel.cut(both, solid(min, max));
+    const check = (shape: Shape) => isLike(kernel, shape, surface, [body], 0.25);
+    expect(check(both)).toBe(true);
+    expect(check(cut([-1, -1, 1.9], [41, 4, 3]))).toBe(true);
+    expect(check(plate)).toBe(false);
+    expect(check(cut([-1, -1, 1.7], [41, 4, 3]))).toBe(false);
+    expect(check(kernel.fuseAll([both, solid([3, 3, 2], [5, 5, 3])]))).toBe(false);
+  });
+});
+
 describe('zones of a part made of struts', () => {
   it('become exact bodies that are joined, cut out and joined again in this order', () => {
     /** Cylinders and cones between two ends, without what is nearer to the axis than `inner`, and how far they may go on */
@@ -246,10 +268,12 @@ describe('zones of a part made of struts', () => {
     const numbers = api.smooth_struts(++id, shapeOf(1, [
       [round([50, 0, 0], [50, 3, 4], [2, 1]), round([60, 0, 0], [60, 0, 5], [2, 2], 1, [0, 1]), block([70, 0, 0], [71, 2, 3], [0, 0, 0, 0, 0, 2]), behind],
       [block([69, 1, -1], [72, 3, 6])],
-      [round([70.5, 1.5, 0], [70.5, 1.5, 1], [0.2, 0.2])],
+      [round([70.5, 1.5, 0], [70.5, 1.5, 1], [0.2, 0.2]), block([80, -5, 0], [90, 5, 3])],
+      // Half a ring below its top, the other half above it
+      [[3, 85, 0, 3, 0.6, 0, 0.8, 3, 0.5], [3, 85, 0, 3, 0, 0, 1, 1, 0.5]],
     ]));
     if (!numbers) throw new Error('no faces');
-    const solids = kernel.getSubShapes(shapeInStep(kernel, readShape(numbers)), 'solid');
+    const solids = kernel.getSubShapes(shapeInStep(kernel, readShape(numbers), kernel.translate(kernel.makeBox(400, 400, 400), -200, -200, -200)), 'solid');
     expect(solids.every((solid) => kernel.isValid(solid))).toBe(true);
     const volumes = solids.map((solid) => ({ x: kernel.getCenterOfMass(solid).x, volume: kernel.getVolume(solid) })).filter(({ x }) => x > 40);
     const of = (from: number, to: number) => volumes.filter(({ x }) => x > from && x < to).map(({ volume }) => volume).sort((a, b) => b - a);
@@ -257,6 +281,7 @@ describe('zones of a part made of struts', () => {
     expect(of(45, 55)).toEqual(near((5 * Math.PI * (4 + 2 + 1)) / 3));
     expect(of(55, 65)).toEqual(near(6 * Math.PI * 3));
     expect(of(65, 75)).toEqual(near(5, 0.04 * Math.PI));
+    expect(of(79, 91)).toEqual(near(300 - Math.PI ** 2 * 0.5 ** 2 * (3 + 1)));
     // A hundredth longer, in front of its face
     expect(of(95, 105)).toEqual(near(2.02 * (16 - 2.25 * Math.PI), 2.02));
   });

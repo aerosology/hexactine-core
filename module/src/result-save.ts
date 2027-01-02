@@ -6,9 +6,10 @@ import type { Struts } from '../../interface/struts';
 import { cutResult, loadCutter, stlOf, type CutResult } from './result-mesh';
 import { tidy } from './result-tidy';
 import { cellOf, uncutSmooth, withoutSplinters, type SmoothFaces } from './smooth';
+import { isLike } from './step-check';
 import { kernelIssue, loadKernel } from './step-file';
 import { cutWithPart, partInStep, solidOf, uncutOf, uncutStruts, type Shape, type StrutFaces } from './step-save';
-import { uncutShape, type StrutShape } from './strut-shape';
+import { shapeWithin, type StrutShape } from './strut-shape';
 
 /** A JavaScript string ends at 512 MB. STEP takes about 2.7 kB per free face, the surface for OpenCascade 0.5 kB per triangle. */
 const MOST = { faces: 170_000, triangles: 700_000 };
@@ -17,8 +18,11 @@ const tooLarge = () => issue('bad-input', 'the file would become too large. Allo
 /** In cells: what curved faces may deviate from struts of which they follow the surface. */
 const CURVED = 0.2;
 
+const thinnestOf = ({ diameters }: Struts) => diameters.reduce((a, b) => Math.min(a, b), Infinity);
 /** What a cut leaves at a side of the part is no body but a crumb if it is smaller than that. */
-const leastBodyOf = ({ diameters }: Struts) => (diameters.reduce((a, b) => Math.min(a, b), Infinity) / 3) ** 3;
+const leastBodyOf = (struts: Struts) => (thinnestOf(struts) / 3) ** 3;
+/** How far the smooth faces of struts may be from the triangles, in diameters of the thinnest strut: twice as far as they were at the worst place of a part */
+const AWAY = 0.25;
 
 /** `facesOf`: a part made of struts with flat facets, `smoothOf`: with smooth faces, if it can have them, `curvedOf`: curved faces for any result */
 export async function createSaving(
@@ -39,11 +43,12 @@ export async function createSaving(
     const smooth = shape ? smoothOf(shape) : null;
     if (smooth) {
       try {
-        const uncut = uncutShape(kernel, smooth, cut, leastBodyOf(struts));
+        const uncut = shapeWithin(kernel, smooth, whole, cut, leastBodyOf(struts));
         yield 0.35;
         const solid = yield* cutWithPart(kernel, whole, uncut, cut);
         const bodies = cut.kept.filter(({ volume }) => volume > uncut.leastBody);
-        if (kernel.subShapeCount(solid, 'solid') === bodies.length) return { solid, isSmooth: true };
+        const isWhole = kernel.subShapeCount(solid, 'solid') === bodies.length;
+        if (isWhole && isLike(kernel, solid, cut.surface, bodies, AWAY * thinnestOf(struts))) return { solid, isSmooth: true };
       } catch {
         // Other smooth faces may do.
       }

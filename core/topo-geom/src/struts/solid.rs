@@ -1,8 +1,10 @@
 //! The struts as a smooth solid: round bars that flow into each other at the joints and into what stays solid.
 
+use super::exact::Exact;
+use super::form::whole;
 use super::frame::{Case, Layout};
 use super::region::Region;
-use super::shape::{Acute, ROUND, Rod, Shape, images};
+use super::shape::{Acute, ROUND, Rod, Shape, images, is_in};
 use crate::Surface;
 use crate::iso::iso_surface_of;
 use crate::scan::bad;
@@ -19,7 +21,34 @@ const BESIDE: f64 = 4.0;
 /// be sharp, carry nothing, and no mesh could follow it.
 const RIM: f64 = 0.35;
 /// What is farther away than this, in units of the rounding, no longer counts.
-const FAR: f64 = 3.0;
+pub const FAR: f64 = 3.0;
+
+/// How far from a joint its strut ends, which begins with the radius `wide` there. If the joint lies right below the surface of what stays solid and
+/// the strut goes all the way through, it ends where it is deepest: it would only bulge that surface, and go into it twice. `depth`: how far a place
+/// is below this surface
+fn ends_at([joint, other]: [Vec3; 2], d: f64, wide: f64, depth: impl Fn(Vec3) -> f64) -> f64 {
+    let way = sub(other, joint);
+    let (long, step) = (length(way), 0.1 * d);
+    let depth = |far: f64| depth(add(joint, scale(way, far / long)));
+    let (mut end, mut deepest) = (0.0, 0.5 * d);
+    if !(0.0..wide).contains(&depth(0.0)) {
+        return 0.0;
+    }
+    for k in 1.. {
+        let far = f64::from(k) * step;
+        if far >= long {
+            break;
+        }
+        let here = depth(far);
+        if here < 0.0 {
+            return end;
+        }
+        if here > deepest {
+            (end, deepest) = (far, here);
+        }
+    }
+    0.0
+}
 
 /// The struts of the computed share, and what leads from them to the supports and loads. `thicker`: for each joint, how many times as thick as its
 /// thickest strut it is.
@@ -32,14 +61,34 @@ pub fn rods(case: &Case, layout: &Layout, thicker: &[f64]) -> Vec<Rod> {
     }
     // Only joints that were made thicker widen their thinner struts as well.
     let end = |j: usize, own: f64| if thicker[j] > 1.0 { radii[j] * thicker[j] } else { own };
+    // Zones go on beyond the sides of the part: there is no surface of theirs.
+    let part = case.space.part.as_ref();
+    let thickest = layout.diameters.iter().fold(0.0, |a: f64, b| a.max(*b));
+    let zones = case
+        .space
+        .solid
+        .iter()
+        .map(|zone| Exact::of(whole(zone).0, part, 3.0 * thickest));
+    let zones: Vec<Exact> = zones.flatten().flatten().map(|zone| zone.beyond()).collect();
+    let depth = |p: Vec3| {
+        zones
+            .iter()
+            .map(|zone| -zone.outside(p, 0.0).0)
+            .fold(f64::NEG_INFINITY, f64::max)
+    };
     let mut rods = vec![];
-    for ([a, b], d) in layout.bars.iter().zip(&layout.diameters) {
-        rods.push(Rod::new(
-            layout.joints[*a],
-            layout.joints[*b],
-            0.5 * d,
-            [end(*a, 0.5 * d), end(*b, 0.5 * d)],
-        ));
+    for (bar, d) in layout.bars.iter().zip(&layout.diameters) {
+        let places = bar.map(|j| layout.joints[j]);
+        let mut wide = bar.map(|j| end(j, 0.5 * d));
+        let mut from = places;
+        for (k, [here, there]) in [places, [places[1], places[0]]].into_iter().enumerate() {
+            let far = ends_at([here, there], *d, wide[k], depth);
+            if far > 0.0 {
+                let way = sub(there, here);
+                (from[k], wide[k]) = (add(here, scale(way, far / length(way))), 0.5 * d);
+            }
+        }
+        rods.push(Rod::new(from[0], from[1], 0.5 * d, wide));
     }
     for (j, pad) in layout.pads.iter().enumerate() {
         let Some(pad) = pad else { continue };
@@ -63,6 +112,21 @@ pub fn rods(case: &Case, layout: &Layout, thicker: &[f64]) -> Vec<Rod> {
     rods
 }
 
+/// How far a place is from what stays solid, with the slope of that
+pub fn to_kept(case: &Case, p: Vec3) -> (f64, Vec3) {
+    let space = &case.space;
+    let all = space.solid.iter().map(|zone| zone.outside(p));
+    let all = all.chain(space.plates.iter().map(|plate| plate.region.outside(p)));
+    all.fold((f64::INFINITY, [0.0; 3]), |a, b| if b.0 < a.0 { b } else { a })
+}
+
+/// Of the whole part. `thicker`: as for [`rods`]
+pub fn shape(case: &Case, layout: &Layout, thicker: &[f64]) -> Shape {
+    let thinnest = layout.diameters.iter().fold(f64::INFINITY, |a, b| a.min(*b));
+    let all = images(&rods(case, layout, thicker), case.planes);
+    Shape::new(&all, layout.bars.len(), thinnest, &|p| to_kept(case, p))
+}
+
 /// Seen from the middle of the part, without the sides of the part: it still has to be cut with it. `thicker`: as for
 /// [`rods`]
 pub fn solid(case: &Case, layout: &Layout, thicker: &[f64], cx: &Context<'_>) -> Result<Surface, JobError> {
@@ -79,22 +143,16 @@ pub fn solid(case: &Case, layout: &Layout, thicker: &[f64], cx: &Context<'_>) ->
         .map(Arc::as_ref)
         .chain(case.space.plates.iter().map(|plate| &plate.region))
         .collect();
-    let to_zones = |p: Vec3| {
-        let all = kept.iter().map(|zone| zone.outside(p));
-        all.fold((f64::INFINITY, [0.0; 3]), |a, b| if b.0 < a.0 { b } else { a })
-    };
-    let all = images(&rods(case, layout, thicker), case.planes);
-    let shape = Shape::new(&all, layout.bars.len(), thinnest, &to_zones);
+    // From there on what is free at an edge changes nothing.
+    let more = rim.max(2.0 * size);
+    let edges = case.space.free.zones.iter().map(|free| {
+        let (min, max) = free.bounds();
+        (free, (min.map(|x| x - more), max.map(|x| x + more)))
+    });
+    let edges: Vec<(&Exact, (Vec3, Vec3))> = edges.collect();
+    let shape = shape(case, layout, thicker);
     let margin = FAR * round;
-    let boxes: Vec<(Vec3, Vec3)> = shape
-        .rods
-        .iter()
-        .map(|r| {
-            let (min, max) = bounds(&[r.from, r.to()]);
-            let more = r.widest() + margin;
-            (min.map(|x| x - more), max.map(|x| x + more))
-        })
-        .collect();
+    let boxes = shape.boxes(margin);
     // What goes on beyond the part is cut off anyway.
     let sides = case.space.part.as_ref().map(|part| {
         let (min, max) = part.bounds();
@@ -137,6 +195,7 @@ pub fn solid(case: &Case, layout: &Layout, thicker: &[f64], cx: &Context<'_>) ->
             .copied()
             .collect();
         let zones_here: Vec<usize> = (0..zones.len()).filter(|n| passes(&zones[*n])).collect();
+        let edges_here: Vec<_> = edges.iter().filter(|(_, around)| passes(around)).collect();
         let rows: Vec<Mutex<&mut [f64]>> = values.chunks_mut(nx).map(Mutex::new).collect();
         cx.pool.run(ny, 8, &|j| {
             let Ok(mut row) = rows[j].lock() else { return };
@@ -188,7 +247,6 @@ pub fn solid(case: &Case, layout: &Layout, thicker: &[f64], cx: &Context<'_>) ->
                     sums[i] += shape.throat_at_zone(at, nearest[i], [node(0, i), y, z]);
                 }
             }
-            let is_in = |p: Vec3, (min, max): &(Vec3, Vec3)| (0..3).all(|d| min[d] <= p[d] && p[d] <= max[d]);
             let distance_at = |p: Vec3| {
                 let rods = shape.rods.iter().zip(&boxes).filter(|(_, around)| is_in(p, around));
                 let sum = rods
@@ -233,6 +291,11 @@ pub fn solid(case: &Case, layout: &Layout, thicker: &[f64], cx: &Context<'_>) ->
                         distance = distance.max(touching - off);
                         cuts.push((at, off, slope));
                     }
+                    for (free, _) in edges_here.iter().filter(|(_, around)| is_in(p, around)) {
+                        let (off, slope) = free.outside(p, 0.0);
+                        distance = distance.max((-off).min(nearest[i]));
+                        cuts.push((p, off, slope));
+                    }
                     let sides = part.and_then(|part| part.inwards(p, rim.max(BESIDE * size), touching));
                     if let Some((room, ways)) = sides {
                         cuts.extend(ways.into_iter().map(|way| (p, room, way)));
@@ -257,6 +320,7 @@ pub fn solid(case: &Case, layout: &Layout, thicker: &[f64], cx: &Context<'_>) ->
 #[cfg(test)]
 mod tests {
     use super::super::frame::Pad;
+    use super::super::inner_edges::{Free, inner_edges, tests::turned};
     use super::super::space::Space;
     use super::super::triangles::Triangles;
     use super::*;
@@ -301,6 +365,8 @@ mod tests {
                 solid: vec![],
                 plates: vec![],
                 faces: vec![],
+                inner_edges: vec![],
+                free: Free::default(),
             },
         }
     }
@@ -365,6 +431,56 @@ mod tests {
         }
     }
 
+    /// Across a pocket of radius 3 that is 2 deep: where its wall begins, a round edge goes into it. A strut upright behind the wall has to keep away.
+    #[test]
+    fn a_strut_over_a_pocket_has_no_sharp_inner_edge() {
+        let line = [
+            [0.0, -3.0],
+            [10.0, -3.0],
+            [10.0, 2.0],
+            [3.0, 2.0],
+            [3.0, 0.0],
+            [0.0, 0.0],
+        ];
+        for scaled in [1.0, 1e-3] {
+            let mut case = block([20.0; 3], [false; 3], NOWHERE);
+            let part = turned(&line.map(|p| p.map(|x| x * scaled)), [0.0; 3], [0.0, 0.0, 1.0]);
+            case.space.inner_edges = inner_edges(&part);
+            case.space.part = Some(part);
+            case.space.touching *= scaled;
+            with_context(|cx| case.round_inner_edges(scaled, cx)).unwrap();
+            let mut layout = upright(&[[0.0; 2]]);
+            layout.joints = vec![[-8.0 * scaled, 0.0, 0.0], [8.0 * scaled, 0.0, 0.0]];
+            layout.diameters = vec![2.0 * scaled];
+            let all = with_context(|cx| solid(&case, &layout, &[1.0; 2], cx)).unwrap();
+            // A radius of 1, and cells of 0.4
+            let at = |p: &Vec3| [(p[0] * p[0] + p[1] * p[1]).sqrt() / scaled, p[2] / scaled];
+            let within = || {
+                all.points
+                    .iter()
+                    .map(at)
+                    .filter(|[r, z]| *z > 0.05 && *r > 2.95 && *r < 5.0)
+            };
+            assert!(within().count() > 20);
+            let off = |[r, z]: [f64; 2]| 1.0 - ((r - 3.0) * (r - 3.0) + (z - 0.97) * (z - 0.97)).sqrt();
+            let most = within().map(off).fold(f64::NEG_INFINITY, f64::max);
+            assert!(most < 0.05, "{most} too close to the edge");
+            let [low, high] = [-2.0, 1.9].map(|z| [3.6 * scaled, 0.0, z * scaled]);
+            let room = case.space.around(low, high, [None; 2], scaled).0 / scaled;
+            assert!((room + 0.4).abs() < 0.01, "{room}");
+            // A strut that ends at the wall of the pocket goes through what is free there, but not one that only ends at the bottom of the part.
+            let [from, to] = [3.3, 9.0].map(|x| [x * scaled, 0.0, 0.97 * scaled]);
+            // Triangles of each line: 64 for those from or to the axis, twice as many for the others
+            let wall: Vec<u32> = (64 + 2 * 128..64 + 3 * 128 + 64).collect();
+            case.space.ends = vec![vec![]];
+            for (side, wanted) in [(vec![0], -0.45), (wall, 1.0)] {
+                case.space.at_pads = vec![side];
+                let room = case.space.around(from, to, [Some(0), None], scaled).0 / scaled;
+                assert!((room - wanted).abs() < 0.05, "{room}");
+            }
+        }
+    }
+
     /// Cut at an edge, where places are as far from one side as from the other
     #[test]
     fn a_symmetric_part_gets_a_symmetric_solid() {
@@ -374,6 +490,43 @@ mod tests {
             for image in [[-p[0], p[1], p[2]], [p[0], -p[1], p[2]], [-p[0], -p[1], p[2]]] {
                 let off = all.iter().fold(f64::INFINITY, |off, q| off.min(length(sub(image, *q))));
                 assert!(off < 1e-9, "{p:?}: {off}");
+            }
+        }
+    }
+
+    /// Through a solid layer from -2 to `top`, as wide as the part, close to a side of it: below its surface a strut ends where it is deepest, unless the layer is too thin for it.
+    #[test]
+    fn a_strut_through_a_solid_zone_ends_in_it() {
+        for scaled in [1.0, 1e-3] {
+            for (top, joint, end) in [
+                (2.0, 1.9, 0.0),
+                (2.0, 1.0, 1.0),
+                (2.0, 2.1, 2.1),
+                (-1.2, -1.3, -1.3),
+                (12.0, 8.9, 8.9),
+            ] {
+                let mut case = block([20.0 * scaled; 3], [false; 3], NOWHERE);
+                let [min, max] = [[-10.0, -10.0, -2.0], [10.0, 10.0, top]].map(|p: Vec3| p.map(|x| x * scaled));
+                case.space.solid = vec![Arc::new(Region::Body(Body::Box { min, max }))];
+                let mut layout = upright(&[[0.0; 2]]);
+                layout.joints = [-9.0, joint].map(|z| [9.8 * scaled, 0.0, z * scaled]).to_vec();
+                layout.diameters = vec![scaled];
+                for bar in [[0, 1], [1, 0]] {
+                    layout.bars = vec![bar];
+                    let rod = rods(&case, &layout, &[1.0, 1.5])[0];
+                    let ends = [rod.from, rod.to()].map(|p| p[2] / scaled);
+                    let (low, high) = if bar[0] == 0 {
+                        (ends[0], ends[1])
+                    } else {
+                        (ends[1], ends[0])
+                    };
+                    assert!(
+                        (low + 9.0).abs() < 1e-9 && (high - end).abs() < 1e-9,
+                        "{top} {joint}: {low} {high}"
+                    );
+                    let wide = rod.ends[usize::from(bar[0] == 0)] / scaled;
+                    assert!((wide - if end == joint { 0.75 } else { 0.5 }).abs() < 1e-9, "{wide}");
+                }
             }
         }
     }

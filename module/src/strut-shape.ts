@@ -14,6 +14,8 @@ type Line = { readonly center: Flat; readonly radius: number } | readonly Flat[]
 type Zone =
   | { readonly kind: 'box'; readonly min: Point; readonly max: Point }
   | { readonly kind: 'round'; readonly from: Point; readonly to: Point; readonly radii: Flat; readonly inner: number }
+  /** A round bar bent to a ring. `radius`: of the middle of the bar, `round`: of the bar */
+  | { readonly kind: 'ring'; readonly center: Point; readonly way: Point; readonly radius: number; readonly round: number }
   /** Behind what an odd number of lines in a plane surrounds */
   | { readonly kind: 'behind'; readonly origin: Point; readonly axes: readonly [Point, Point]; readonly depth: number; readonly lines: readonly Line[] };
 
@@ -42,6 +44,7 @@ export function readShape(numbers: Float64Array): StrutShape {
     const kind = next();
     if (kind === 0) return { kind: 'box', min: point(), max: point() };
     if (kind === 1) return { kind: 'round', from: point(), to: point(), radii: flat(), inner: next() };
+    if (kind === 3) return { kind: 'ring', center: point(), way: point(), radius: next(), round: next() };
     return { kind: 'behind', origin: point(), axes: [point(), point()], depth: next(), lines: list(line) };
   };
   const shape = {
@@ -77,14 +80,18 @@ function zoneInStep(kernel: OcctKernel, zone: Zone): Shape {
     const size = zone.max.map((high, d) => high - (zone.min[d] ?? 0));
     return kernel.translate(kernel.makeBox(size[0] ?? 0, size[1] ?? 0, size[2] ?? 0), ...zone.min);
   }
+  const inFrame = (shape: Shape, { u, v, along: way }: ReturnType<typeof frameOf>, from: Point) => {
+    const row = (d: 0 | 1 | 2) => [u[d], v[d], way[d], from[d]];
+    return kernel.transform(shape, [...row(0), ...row(1), ...row(2)]);
+  };
+  if (zone.kind === 'ring') return inFrame(kernel.makeTorus(zone.radius, zone.round), frameOf({ from: [0, 0, 0], to: zone.way }), zone.center);
   if (zone.kind === 'round') {
     const { radii: [low, high], inner } = zone;
-    const { u, v, along: way, length } = frameOf(zone);
-    const row = (d: 0 | 1 | 2) => [u[d], v[d], way[d], zone.from[d]];
+    const frame = frameOf(zone), { length } = frame;
     const full = low === high ? kernel.makeCylinder(low, length) : kernel.makeCone(low, high, length);
     const wider = LONGER * length;
     const own = inner > 0 ? kernel.cut(full, kernel.translate(kernel.makeCylinder(inner, length + 2 * wider), 0, 0, -wider)) : full;
-    return kernel.transform(own, [...row(0), ...row(1), ...row(2)]);
+    return inFrame(own, frame, zone.from);
   }
   const { origin, axes: [x, y], depth, lines } = zone;
   const out = cross(x, y);
@@ -114,19 +121,28 @@ function zoneInStep(kernel: OcctKernel, zone: Zone): Shape {
   return all;
 }
 
-/** In the place of the part */
-export function shapeInStep(kernel: OcctKernel, { middle, bodies, zones }: StrutShape): Shape {
+/**
+ * In the place of the part, and cut with it. OpenCascade does this piece by piece: cut all at once, a bracket of 20 struts lost its whole body, although
+ * it was valid before. What struts leave free comes first: after the cut, one of 24 such places stayed as it was.
+ */
+export function shapeInStep(kernel: OcctKernel, { middle, bodies, zones }: StrutShape, part: Shape): Shape {
+  const [x, y, z] = middle;
+  const around = kernel.translate(part, -x, -y, -z);
+  const within = (shape: Shape) => kernel.common(shape, around);
+  const firstJoined = zones.findIndex((turn, n) => n % 2 === 0 && turn.length > 0);
   let all = kernel.fromBREP(brepOfSmooth(bodies));
   zones.forEach((turn, n) => {
     if (turn.length === 0) return;
+    if (n === firstJoined) all = within(all);
     const own = turn.map((zone) => zoneInStep(kernel, zone));
-    all = n % 2 === 1 ? kernel.cutAll(all, own) : kernel.fuseAll([all, ...own]);
+    all = n % 2 === 1 ? kernel.cutAll(all, own) : kernel.fuseAll([all, ...own.map(within)]);
   });
-  return kernel.translate(all, ...middle);
+  if (firstJoined < 0) all = within(all);
+  return kernel.translate(all, x, y, z);
 }
 
 /** `kept`: the same part of triangles, which has up to 3 % less: their corners lie on the surface. */
-export function uncutShape(kernel: OcctKernel, shape: StrutShape, { kept }: CutResult, leastBody: number): Uncut {
+export function shapeWithin(kernel: OcctKernel, shape: StrutShape, part: Shape, { kept }: CutResult, leastBody: number): Uncut {
   const volume = kept.reduce((sum, body) => sum + body.volume, 0);
-  return { shape: shapeInStep(kernel, shape), least: 0.99 * volume, most: 1.04 * volume, leastBody, joinsFaces: true };
+  return { shape: shapeInStep(kernel, shape, part), isWithin: true, least: 0.99 * volume, most: 1.04 * volume, leastBody, joinsFaces: true };
 }

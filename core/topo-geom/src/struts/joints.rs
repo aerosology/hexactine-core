@@ -68,6 +68,16 @@ impl Part {
         scale(self.rod(arm.rod).way, if arm.end == 0 { 1.0 } else { -1.0 })
     }
 
+    /// Whether a strut that passes by a place on the axis of another one has become one with it. Otherwise both only bulge a little there.
+    fn is_solid_between(&self, r: usize, p: Vec3) -> bool {
+        const PLACES: usize = 24;
+        let rod = self.rod(r);
+        let own = self.on_axis(r, dot(sub(p, rod.from), rod.way).clamp(0.0, rod.long));
+        let between = sub(p, own);
+        let near = self.near(own, length(between));
+        (1..PLACES).all(|k| near.outside(add(own, scale(between, k as f64 / PLACES as f64))) < 0.0)
+    }
+
     /// Into what an arm goes in a zone if its joint is at this place beside it
     fn beside(&self, arm: &Arm, node: Vec3) -> Into {
         let (off, way) = self.to_zones(node);
@@ -258,6 +268,9 @@ fn together(part: &Part, divided: &[Divided], first: &[usize]) -> Vec<u32> {
         }
         for (k, other, at) in &of(r).beside {
             let other = part.image_of(*other, image.across);
+            if !part.is_solid_between(r, part.on_axis(other, *at)) {
+                continue;
+            }
             let all = &of(other).knots;
             let far = |k: &usize| (all[*k].from - at).max(at - all[*k].to);
             if let Some(nearest) = (0..all.len()).min_by(|a, b| far(a).total_cmp(&far(b))) {

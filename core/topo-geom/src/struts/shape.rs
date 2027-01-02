@@ -1,6 +1,7 @@
 //! The formula of a part made of struts: round bars that flow into each other where they meet.
 
-use crate::vector::{Vec3, add, dot, length, scale, sub};
+use super::shares::across;
+use crate::vector::{Vec3, add, bounds, dot, length, scale, sub};
 use topo_core::math::{exp, ln};
 
 /// How far the surface goes around a corner, in diameters of the thinnest strut
@@ -9,7 +10,7 @@ pub const ROUND: f64 = 0.35;
 const SOFT: f64 = 0.4;
 /// Radius of the throat between struts that meet at an acute angle, in diameters of the thinnest strut. Without it the throat would get sharper
 /// with the angle, 0.04 at 24 degrees. There 0.25 is still too sharp: the stress stays as high as without it, and only 0.5 takes the peak away.
-const THROAT: f64 = 0.5;
+pub const THROAT: f64 = 0.5;
 /// Cosines of the angles between two struts from which on the throat begins to count, and from which on it counts in full: 75 and 55 degrees
 const ACUTE: [f64; 2] = [0.26, 0.57];
 /// Sine of the angle on both sides of the place where the throat touches the strut in which one goes over into the other
@@ -91,6 +92,11 @@ impl Rod {
         let along = slope * (dot(out, self.way) + wider);
         (far - radius, sub(out, scale(self.way, along)))
     }
+}
+
+/// Whether a place is in a box
+pub fn is_in(p: Vec3, (min, max): &(Vec3, Vec3)) -> bool {
+    (0..3).all(|d| min[d] <= p[d] && p[d] <= max[d])
 }
 
 /// A bar of the whole part: the image of one of the computed share across some planes of symmetry, one bit for each
@@ -264,6 +270,51 @@ impl Shape {
         self.throat(self.rods[at.rod].outside(p), (zones, at.normal), at.much)
     }
 
+    /// Around each bar, and so much more
+    pub fn boxes(&self, margin: f64) -> Vec<(Vec3, Vec3)> {
+        let around = |rod: &Rod| {
+            let (min, max) = bounds(&[rod.from, rod.to()]);
+            let more = rod.widest() + margin;
+            (min.map(|x| x - more), max.map(|x| x + more))
+        };
+        self.rods.iter().map(around).collect()
+    }
+
+    /// How much the surface there is bent inwards: one divided by the radius where it is the narrowest, 0 if it is flat or bulges. `boxes`: around the
+    /// bars as far as they count, `zones`: how far a place is from the zones that stay solid
+    pub fn bent_inwards(&self, p: Vec3, zones: &dyn Fn(Vec3) -> f64, boxes: &[(Vec3, Vec3)]) -> f64 {
+        let here: Vec<bool> = boxes.iter().map(|around| is_in(p, around)).collect();
+        let acute = self.acute.iter().filter(|([i, j], _)| here[*i] && here[*j]);
+        let acute: Vec<Acute> = acute.copied().collect();
+        let outside = |p: Vec3| {
+            let rods = self.rods.iter().zip(&here).filter(|(_, here)| **here);
+            let sum = rods.fold(0.0, |sum, (rod, _)| sum + self.part_of(rod.outside(p).0));
+            let sum = acute.iter().fold(sum, |sum, both| sum + self.throat_of(*both, p));
+            let off = zones(p);
+            let at_zones = self.at_zone.iter().filter(|at| here[at.rod]);
+            self.distance_of(at_zones.fold(sum + self.part_of(off), |sum, at| sum + self.throat_at_zone(at, off, p)))
+        };
+        let step = 0.3 * self.round;
+        let beside = |way: Vec3| [-step, step].map(|by| outside(add(p, scale(way, by))));
+        let slope = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]].map(|way| {
+            let [before, after] = beside(way);
+            (after - before) / (2.0 * step)
+        });
+        let steep = length(slope);
+        if steep < 1e-3 {
+            return 0.0;
+        }
+        // The distance along two lines on the surface and the one between them
+        let (here, [a, b]) = (outside(p), across(scale(slope, 1.0 / steep)));
+        let half = 0.5f64.sqrt();
+        let [a, b, both] = [a, b, scale(add(a, b), half)].map(|way| {
+            let [before, after] = beside(way);
+            (before + after - 2.0 * here) / (step * step * steep)
+        });
+        let (mean, apart, turned) = (0.5 * (a + b), 0.5 * (a - b), both - 0.5 * (a + b));
+        ((apart * apart + turned * turned).sqrt() - mean).max(0.0)
+    }
+
     fn throat(&self, (a, along): (f64, Vec3), (b, other): (f64, Vec3), much: f64) -> f64 {
         let both = self.part_of(a) + self.part_of(b);
         if both < 1e-12 {
@@ -349,6 +400,19 @@ mod tests {
                 let rise = edge(0.1) - edge(0.0);
                 let radius = (0.01 + rise * rise) / (2.0 * rise);
                 assert!(radius > 0.45, "{degrees}: {radius}");
+                let on_strut = [
+                    4.0 * cos(half) - 0.5 * sin(half),
+                    4.0 * sin(half) + 0.5 * cos(half),
+                    0.0,
+                ];
+                let [throat, strut] = [[edge(0.0), 0.0, 0.0], on_strut].map(|p| {
+                    let p = p.map(|x| x * scale);
+                    scale * shape.bent_inwards(p, &|_| f64::INFINITY, &shape.boxes(scale))
+                });
+                assert!(
+                    (throat * radius - 1.0).abs() < 0.1 && strut < 0.01,
+                    "{degrees}: {throat} {radius} {strut}"
+                );
             }
         }
     }
@@ -386,6 +450,19 @@ mod tests {
                 let rise = 0.5 * (edge(0.1) + edge(-0.1)) - edge(0.0);
                 let radius = (0.01 + rise * rise) / (2.0 * rise);
                 assert!(radius > 0.45, "{degrees}: {radius}");
+                let in_throat = [0.5 / sin(angle) + edge(0.0) * x, edge(0.0) * y, 0.0];
+                let on_strut = [
+                    7.0 * cos(angle) - 0.5 * sin(angle),
+                    7.0 * sin(angle) + 0.5 * cos(angle),
+                    0.0,
+                ];
+                let [throat, strut] = [in_throat, on_strut]
+                    .map(|p| p.map(|x| x * scale))
+                    .map(|p| scale * shape.bent_inwards(p, &|p| p[1], &shape.boxes(scale)));
+                assert!(
+                    (throat * radius - 1.0).abs() < 0.1 && strut < 0.01,
+                    "{degrees}: {throat} {radius} {strut}"
+                );
             }
         }
     }

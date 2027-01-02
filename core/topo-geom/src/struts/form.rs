@@ -31,7 +31,7 @@ const LEAST_STEP: f64 = 0.05;
 const NARROWER: f64 = 1e-3;
 
 /// A zone before others took something away from it, and these others
-fn whole(zone: &Region) -> (&Region, Vec<&Region>) {
+pub fn whole(zone: &Region) -> (&Region, Vec<&Region>) {
     let (mut zone, mut others) = (zone, vec![]);
     while let Region::Less(of, without, _) = zone {
         others.push(without.as_ref());
@@ -128,6 +128,12 @@ fn read_zone(from: &mut Reader<'_>) -> Option<Exact> {
                 depth,
             }
         }
+        3.0 => Exact::Ring {
+            center: from.all()?,
+            way: from.all()?,
+            radius: from.next()?,
+            round: from.next()?,
+        },
         _ => return None,
     })
 }

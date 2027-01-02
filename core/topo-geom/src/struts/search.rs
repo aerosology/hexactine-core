@@ -334,6 +334,7 @@ impl Search {
 
 #[cfg(test)]
 pub mod tests {
+    use super::super::inner_edges::Free;
     use super::*;
     use crate::struts::space::Space;
 
@@ -353,6 +354,8 @@ pub mod tests {
                 solid: vec![],
                 plates: vec![],
                 faces: vec![],
+                inner_edges: vec![],
+                free: Free::default(),
             },
         }
     }

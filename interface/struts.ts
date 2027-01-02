@@ -83,13 +83,16 @@ export interface DesignStrutsResult {
   readonly surface: Surface;
   readonly stress: Float32Array;
   readonly volume: number;
-  /** The highest that counts: not right beside supports and not in solid zones. */
+  /**
+   * The highest that counts: not right beside supports and not in solid zones. From version 1.20.0 on it is more than the calculated stress at round inner
+   * edges and in the throats between struts, where the cells are too coarse for it: up to a third more with cells of the usual size.
+   */
   readonly highest: number;
   /** Of the struts as bars, not of the solid: a part has about 10 to 15 % less. */
   readonly buckling: number;
   /**
-   * Whether the stress is allowed, and the buckling factor as high as asked for. Without `space` struts are cut off a little at the sides of the part or
-   * at empty zones: `highest` is that of the part as it is then, while `buckling` is that of whole struts.
+   * Whether the stress is allowed, and the buckling factor as high as asked for. Without `space` struts are cut off a little at the sides of the part, at
+   * empty zones or where sharp inner edges of the part get round ones: `highest` is that of the part as it is then, while `buckling` is that of whole struts.
    */
   readonly holds: { readonly stress: boolean; readonly buckling: boolean; readonly space: boolean };
   /** So many times the part was calculated to the end. */

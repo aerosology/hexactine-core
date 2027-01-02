@@ -1,6 +1,7 @@
 //! Frames against exact solutions, and their derivatives against differences.
 
 use super::frame::{Case, Frame, Layout, Limits, Load, Pad, Values};
+use super::inner_edges::Free;
 use super::region::Region;
 use super::space::Space;
 use crate::place::Body;
@@ -18,6 +19,8 @@ fn open() -> Space {
         solid: vec![],
         plates: vec![],
         faces: vec![],
+        inner_edges: vec![],
+        free: Free::default(),
     }
 }
 
