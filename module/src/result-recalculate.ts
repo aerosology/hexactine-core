@@ -3,7 +3,8 @@ import type { LoadedCore } from './core-load';
 import { effectsOf } from './effects';
 import { issue } from './issue';
 import type { RunningJob } from './jobs';
-import { cutResult, loadCutter } from './result-mesh';
+import { cutRounded, type HollowsIn } from './hollows';
+import { loadCutter } from './result-mesh';
 import { tidy } from './result-tidy';
 
 type RecalculationJob = InstanceType<LoadedCore['api']['RecalculationJob']>;
@@ -30,16 +31,19 @@ export function onBothMeshes(values: Values): Omit<RecalculateResult, 'kind' | '
 
 /** Cuts the result in the first step, as for a file. */
 export async function createRecalculation(
-  { surface: part, deviation, held, loaded, moved, pockets = [], cellSize }: RecalculateSpec, resultAround: () => Surface, start: (result: Surface) => RecalculationJob,
+  { surface: part, deviation, held, loaded, moved, pockets = [], cellSize, struts, round }: RecalculateSpec, resultAround: () => Surface,
+  hollowsIn: HollowsIn, start: (result: Surface) => RecalculationJob,
 ): Promise<RunningJob> {
   const cutter = await loadCutter();
   let job: RecalculationJob | undefined;
+  let edges: Pick<RecalculateResult, 'rounded' | 'sharp'> = {};
   return {
     step() {
       if (job) return job.step();
       const result = resultAround();
       if (result.triangles.length === 0) throw issue('bad-input', 'nothing of the result is dense enough yet: let it compute longer');
-      const { surface, kept, joined } = cutResult(cutter, { result, part, deviation, held, loaded, moved, pockets });
+      const { cut: { surface, kept, joined }, rounded, sharp } = cutRounded(cutter, { result, part, deviation, held, loaded, moved, pockets }, round === undefined || struts ? null : (sides) => hollowsIn(sides, result, round));
+      if (round !== undefined && !struts) edges = { rounded, sharp };
       if (!joined) throw issue('bad-input', 'the result does not join its loads with its supports yet: let it compute longer');
       // The cut may leave crumbs at the sides of the part, which no cell fits into.
       const bodies = kept.filter(({ volume }) => volume > cellSize ** 3);
@@ -51,7 +55,7 @@ export async function createRecalculation(
       const values = job?.take();
       if (!values) throw new Error('there are no values');
       try {
-        return { kind: 'recalculate', ...onBothMeshes(values), stressInGrid: values.in_grid(), displacementInGrid: values.moved_in_grid() };
+        return { kind: 'recalculate', ...onBothMeshes(values), ...edges, stressInGrid: values.in_grid(), displacementInGrid: values.moved_in_grid() };
       } finally {
         values.free();
       }

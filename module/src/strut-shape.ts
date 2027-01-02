@@ -19,6 +19,9 @@ type Zone =
   /** Behind what an odd number of lines in a plane surrounds */
   | { readonly kind: 'behind'; readonly origin: Point; readonly axes: readonly [Point, Point]; readonly depth: number; readonly lines: readonly Line[] };
 
+/** What makes an inner edge round */
+export type Hollow = Extract<Zone, { readonly kind: 'round' | 'ring' }>;
+
 export interface StrutShape {
   /** Everything else is seen from there. */
   readonly middle: Point;
@@ -27,15 +30,14 @@ export interface StrutShape {
   readonly zones: readonly (readonly Zone[])[];
 }
 
-/** Of `Smooth::numbers` in `core/topo-geom/src/struts/smooth.rs` */
-export function readShape(numbers: Float64Array): StrutShape {
+/** Takes one thing after the other out of numbers of the core. Zones are written by `write_zone` in `core/topo-geom/src/struts/exact.rs`. */
+export function zoneReader(numbers: Float64Array) {
   let at = 0;
   const next = (): number => numbers[at++] ?? NaN;
   const list = <T>(one: () => T): T[] => Array.from({ length: next() }, one);
   const flat = (): Flat => [next(), next()];
   const point = (): Point => [next(), next(), next()];
   const poles = (count: number): Float64Array => numbers.slice(at, at += 3 * count);
-  const rings = () => [list(next), list(next)] as const;
   const line = (): Line => {
     const corners = list(flat);
     return corners.length > 0 ? corners : { center: flat(), radius: next() };
@@ -47,6 +49,13 @@ export function readShape(numbers: Float64Array): StrutShape {
     if (kind === 3) return { kind: 'ring', center: point(), way: point(), radius: next(), round: next() };
     return { kind: 'behind', origin: point(), axes: [point(), point()], depth: next(), lines: list(line) };
   };
+  return { next, list, flat, point, poles, zone, isAtEnd: () => at === numbers.length };
+}
+
+/** Of `Smooth::numbers` in `core/topo-geom/src/struts/smooth.rs` */
+export function readShape(numbers: Float64Array): StrutShape {
+  const { next, list, flat, point, poles, zone, isAtEnd } = zoneReader(numbers);
+  const rings = () => [list(next), list(next)] as const;
   const shape = {
     middle: point(),
     bodies: {
@@ -61,7 +70,7 @@ export function readShape(numbers: Float64Array): StrutShape {
     },
     zones: list(() => list(zone)),
   };
-  if (at !== numbers.length) throw new Error('these are not the numbers of a part made of struts');
+  if (!isAtEnd()) throw new Error('these are not the numbers of a part made of struts');
   return shape;
 }
 
@@ -75,7 +84,7 @@ function surrounds(line: Line, [x, y]: Flat): boolean {
 
 const along = (from: Point, way: Point, by: number): Point => [from[0] + by * way[0], from[1] + by * way[1], from[2] + by * way[2]];
 
-function zoneInStep(kernel: OcctKernel, zone: Zone): Shape {
+export function zoneInStep(kernel: OcctKernel, zone: Zone): Shape {
   if (zone.kind === 'box') {
     const size = zone.max.map((high, d) => high - (zone.min[d] ?? 0));
     return kernel.translate(kernel.makeBox(size[0] ?? 0, size[1] ?? 0, size[2] ?? 0), ...zone.min);

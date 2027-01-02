@@ -10,6 +10,7 @@ import {
 } from '../../interface/protocol';
 import { fromEarlier } from './load-cases/from-earlier';
 import { describe, facesOf, gridOf, holesOf, meshOf, surfaceOf, type GridPlan, type OpenPart } from './opened-part';
+import { hollowsOf, type HollowsIn } from './hollows';
 import { upToPockets } from './pockets';
 import { actTogether, add, badInput, counts, onGrid, onMasses, onMesh, onPart, whole, withoutWeight } from './problem';
 import { createRecalculation } from './result-recalculate';
@@ -413,8 +414,11 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
     }
   }
 
+  const hollowsIn = (id: JobId, { surface, held, loaded, moved }: Pick<JobSpec<'save-result'>, 'surface' | 'held' | 'loaded' | 'moved'>): HollowsIn => (sides, result, round) =>
+    hollowsOf(api, id, sides, result, surface, Uint32Array.from([held, loaded, ...moved].flatMap((triangles) => [...triangles])), round);
+
   function recalculate(id: JobId, spec: JobSpec<'recalculate'>): Promise<RunningJob> {
-    return createRecalculation(spec, () => surfaceAround(id, spec), ({ points, triangles }) =>
+    return createRecalculation(spec, () => surfaceAround(id, spec), hollowsIn(id, spec), ({ points, triangles }) =>
       onPart(api, spec, (problem) => new api.RecalculationJob(id, points, triangles, problem, spec.cellSize, spec.reach, false), spec.grid));
   }
 
@@ -633,6 +637,7 @@ export function createJobs({ api, memory, graphics, threads, mostThreads }: Load
         return createSaving(
           spec, () => surfaceAround(id, spec), (around, struts) => facesOfStruts(api, id, around, struts, spec.deviation), (shape) => smoothStruts(api, id, shape),
           (cut, deviation) => smoothFacesOf(api, id, cut, spec.surface, spec.pockets ?? [], cellOf(spec.grid), deviation),
+          hollowsIn(id, spec),
         );
       case 'save-mesh':
         return saveMesh(id, spec);

@@ -3,6 +3,8 @@ import type { Manifold, ManifoldToplevel } from 'manifold-3d';
 import { issue, messageOf } from './issue';
 import { pocketIn } from './pockets';
 import type { Pocket, Surface } from '../../interface/protocol';
+import { hollowIn } from './hollows';
+import type { Hollow } from './strut-shape';
 
 export type Point = readonly [number, number, number];
 
@@ -22,6 +24,10 @@ export interface CutResult {
   readonly faces: { readonly ofResult: number; readonly ofPart: number };
   /** The result before the cut, which reaches beyond the part. */
   readonly uncut: Surface;
+  /** With `hollows`: the part that it was cut with, one body where bodies touch. */
+  readonly sides?: Surface;
+  /** With at least one of them: the part with them, but with its pockets still filled, which are known as cylinders. */
+  readonly rounded?: Surface;
 }
 
 export interface CutSpec {
@@ -36,6 +42,8 @@ export interface CutSpec {
   readonly moved: readonly Uint32Array[];
   /** Cut out of the part. */
   readonly pockets: readonly Pocket[];
+  /** Cut out of it after that, which makes its inner edges round. Even without any the result tells `sides`. */
+  readonly hollows?: readonly Hollow[];
 }
 
 export async function loadCutter(): Promise<ManifoldToplevel> {
@@ -152,7 +160,7 @@ export function compact(points: Float64Array, triangles: Uint32Array): Surface {
   return { points: used, triangles: renumbered };
 }
 
-export function cutResult(cutter: ManifoldToplevel, { result, part, deviation, held, loaded, moved, pockets }: CutSpec): CutResult {
+export function cutResult(cutter: ManifoldToplevel, { result, part, deviation, held, loaded, moved, pockets, hollows }: CutSpec): CutResult {
   const { Manifold: Solid, Mesh64 } = cutter;
   const id = Solid.reserveIDs(2);
   const made: Manifold[] = [];
@@ -172,7 +180,10 @@ export function cutResult(cutter: ManifoldToplevel, { result, part, deviation, h
     // Bodies of the part may touch or overlap; the computation takes them as one.
     const inside = bodiesOf(part).map(({ shells }) => shells.flat());
     const sides = inside.length > 1 ? keep(Solid.union(inside.map((triangles) => numbered(part, id + 1, triangles)))) : numbered(part, id + 1);
-    const limits = pockets.length ? keep(sides.subtract(keep(Solid.union(pockets.map((pocket) => keep(pocketIn(cutter, pocket))))))) : sides;
+    const rounding = (hollows ?? []).map((hollow) => keep(keep(hollowIn(cutter, hollow)).asOriginal()));
+    const ofHollows = new Set(rounding.map((solid) => solid.originalID()));
+    const out = [...pockets.map((pocket) => keep(pocketIn(cutter, pocket))), ...rounding];
+    const limits = out.length ? keep(sides.subtract(keep(Solid.union(out)))) : sides;
     const { surface, from, numbers } = meshOf(keep(numbered(uncut, id).intersect(limits)));
     const bodies = bodiesOf(surface);
     if (bodies.length === 0) throw issue('bad-input', 'nothing of the result is dense enough yet: let it compute longer');
@@ -197,8 +208,9 @@ export function cutResult(cutter: ManifoldToplevel, { result, part, deviation, h
     const kept = complete ? carries : bodies;
     const left = [new Set<number>(), new Set<number>()] as const;
     for (const { shells } of kept) for (const shell of shells) for (const t of shell) {
-      // Of a pocket, each triangle for itself
+      // Of a pocket, each triangle for itself. Hollows make the part another one.
       if (from[t] === id + 1) left[1].add(numbers[t] ?? -1);
+      else if (ofHollows.has(from[t] ?? -1)) left[1].add(-1 - t);
       else left[0].add(from[t] === id ? numbers[t] ?? -1 : -1 - t);
     }
     return {
@@ -208,6 +220,8 @@ export function cutResult(cutter: ManifoldToplevel, { result, part, deviation, h
       joined: complete || held.length === 0,
       faces: { ofResult: left[0].size, ofPart: left[1].size },
       uncut,
+      ...(hollows && { sides: meshOf(limits).surface }),
+      ...(rounding.length > 0 && { rounded: meshOf(keep(sides.subtract(keep(Solid.union(rounding))))).surface }),
     };
   } catch (e) {
     if (e instanceof cutter.ManifoldError) throw issue('bad-input', `the part has no clear inside and outside, so nothing can be cut with it (${e.message})`);

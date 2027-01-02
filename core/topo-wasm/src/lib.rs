@@ -7,6 +7,7 @@ mod arrays;
 mod finished;
 mod geometry;
 mod graphics;
+mod hollows;
 #[cfg(target_arch = "wasm32")]
 mod memory;
 mod optimize;

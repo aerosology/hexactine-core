@@ -16,7 +16,7 @@ This folder is under the MIT license.
 The module of the core is a folder with static files. The page loads `worker.js` from its own origin:
 
 ```ts
-const engine = new EngineClient(() => new Worker('/core/1.20.0/worker.js', { type: 'module' }));
+const engine = new EngineClient(() => new Worker('/core/1.21.0/worker.js', { type: 'module' }));
 const { result } = await engine.run({ kind: 'system-check', cells: 64 });
 ```
 
@@ -134,6 +134,13 @@ From version 1.16.0 on `save-result` with `smooth` writes a STEP file whose free
 far these may be from the surface of the result and has to be above zero; a fifth of a cell is a good value. A few places can be farther off, and `farthest`
 of the result tells how far. Thin struts can gain or lose some volume, and `more` tells how much. An older core ignores the field and writes plane facets, so the page has to check `capabilities.version`. The method is
 described in [Curved faces for STEP](../docs/architecture/smooth.md).
+
+### Round inner edges
+
+From version 1.21.0 on `save-result` and `recalculate` take `round`, a radius in the length of the surface. Sharp inner edges of the part that the result
+contains then become round where there is room, by cutting a little more out of the part. `rounded` and `sharp` of the saved file tell how many did and how
+many did not. A page should pass the same value to both jobs, so that the calculated part is the saved one. An older core ignores the field. The
+method is described in [Round inner edges](../docs/architecture/results.md#round-inner-edges).
 
 ### Finished part
 

@@ -81,6 +81,43 @@ In parentheses: quadratic tetrahedra with 0.5 mm edges at the sharp edge. Stress
 For STL and STEP the isosurface is intersected with the original part, so faces such as bores keep their shape, and bodies that connect no load
 with a support are removed.
 
+### Round inner edges
+
+Where a result contains a sharp inner edge of the original part, such as the one around the floor of a blind hole, its stress has no final value: the finer
+the mesh, the higher it is. With `round` in `save-result` and `recalculate`, from version 1.21.0 on, a hollow with this radius is cut out of the part along
+each such edge. The file and the recalculation then have the same shape. The hollow is that of [struts](struts.md#smooth-solid): a channel along an edge
+between two flat sides that are square to each other, and a ring around the flat floor of a round pocket. Nothing is added to the part. Other inner edges stay
+sharp and are not counted.
+
+- **Room.** The part has to go on for two radii behind both sides of the edge, along its whole length, and nothing else of the part may reach into the
+  hollow. So the sides have to be about three radii high. The ends of a straight edge may be open, also on a larger plate, oblique by up to 30°, or
+  at a wall that is square to it. Edges that meet at open ends, such as those around a rib, get the same radius or all stay sharp. Bodies that touch count as one, and the space for the head of a bolt as not being there.
+- **Curved walls.** A pocket whose walls turn into each other with a radius keeps all its edges: channels along its straight sides would end as notches. A
+  round hole of few triangles keeps its edge if its flat sides lie more than a tenth of the radius inside the circle.
+- **Supports and loads** keep their whole faces. The exceptions are the floor of a round pocket, from which the ring takes next to
+  nothing, and a side of the part that a straight edge ends in, where the channel runs out.
+- **The result** has to be two radii thick behind the edge at three quarters of the places, since its own surface may end anywhere.
+- **Smaller radii.** Where there is no room, half and then a quarter of the radius are tried. Otherwise the edge stays sharp.
+- If the hollows would divide the result or separate it from its loads and supports, all edges stay sharp.
+
+`rounded` and `sharp` of the saved file and of the recalculation count both kinds. Edges that the result does not reach do not count. If OpenCascade cannot cut
+the hollows out for a STEP file, or if it would have too many faces with them, all edges stay sharp in the file, and its `rounded` is 0. Zones that have to stay solid are rounded as well.
+
+An angle with legs 8 mm thick, bent by a force, shows the effect. The values are the highest stress at the inner edge in N/mm², on the finer one of the two meshes:
+
+| Cells | Sharp | Radius 1 mm | Radius 2 mm |
+|---|---|---|---|
+| 0.7 mm | 37 | 47 | 47 |
+| 0.35 mm | 47 | 56 | 52 |
+| 0.23 mm | 55 | 61 | 53 |
+
+With a radius of 2 mm the stress reaches its value, without one it keeps rising. On coarse cells the sharp edge only seems to be the better one.
+
+The hollow goes into the wall behind the edge, so a milling cutter does not reach it from above. It suits printed parts. The command line leaves the edges
+sharp, and so does [moving the surface to the limits](adjust.md).
+
+### Command line
+
 The command line writes STL, Gmsh and VTK files. Its STL file is not intersected with the original part and retains unconnected bodies; for a
 recalculation it performs the same intersection as the browser. See [Stress and displacement](../command-line.md#stress-and-displacement).
 

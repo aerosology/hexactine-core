@@ -15,18 +15,18 @@ use topo_core::job::{Context, JobError};
 /// Sides that are square to each other or in one plane, up to this
 const EVEN: f64 = 1e-3;
 /// How far the middle of the free channel along a straight edge is from it, in its radii. At 1 the channel would only just touch the edge.
-const AWAY: f64 = 0.8;
+pub(super) const AWAY: f64 = 0.8;
 /// How deep the free ring around the floor of a pocket goes into it, in its radii. If it only touched the floor, no cut would find the line.
-const DEEP: f64 = 0.03;
+pub(super) const DEEP: f64 = 0.03;
 /// What is free above the ring as well, which would leave a sharp lip there where a strut is not much higher: from about where the ring is steep up to
 /// the wall, seen from the middle of the ring, outward and out of the pocket, in the same unit. It begins a little within the ring.
-const ROOF: [[f64; 2]; 2] = [[0.87, 0.46], [0.0, 2.0]];
+pub(super) const ROOF: [[f64; 2]; 2] = [[0.87, 0.46], [0.0, 2.0]];
 /// How thick a wall or a floor has to be, in the same unit: as much stays as is taken away.
-const BEHIND: f64 = 2.0;
+pub(super) const BEHIND: f64 = 2.0;
 /// An edge is looked at once for each radius along it, but in no more and, around a floor, no fewer places than these.
-const PLACES: [f64; 2] = [16.0, 1024.0];
+pub(super) const PLACES: [f64; 2] = [16.0, 1024.0];
 /// Off a side to know what is before and behind it, in the same unit
-const SLIGHT: f64 = 0.1;
+pub(super) const SLIGHT: f64 = 0.1;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum InnerEdge {
@@ -46,10 +46,10 @@ struct Edge {
     wall: Vec3,
 }
 
-type Key = [u64; 3];
+pub(super) type Key = [u64; 3];
 
 /// Triangles side by side have the same corners, bit for bit.
-fn key(p: Vec3) -> Key {
+pub(super) fn key(p: Vec3) -> Key {
     p.map(|x| (x + 0.0).to_bits())
 }
 
@@ -176,9 +176,49 @@ pub fn inner_edges(part: &Triangles) -> Vec<(InnerEdge, Vec<u32>)> {
 }
 
 impl InnerEdge {
+    /// The ring around the floor of a pocket, and the cone above it
+    pub(super) fn ring(&self, round: f64, has_roof: bool) -> Vec<Exact> {
+        let Self::Around { center, way, radius } = self else {
+            return vec![];
+        };
+        let middle = add(*center, scale(*way, (1.0 - DEEP) * round));
+        let ring = Exact::Ring {
+            center: middle,
+            way: *way,
+            radius: *radius,
+            round,
+        };
+        let roof = Exact::Round {
+            ends: ROOF.map(|[_, up]| add(middle, scale(*way, up * round))),
+            radii: ROOF.map(|[out, _]| radius + out * round),
+            inner: radius - round,
+            open: [0.0; 2],
+        };
+        if has_roof { vec![ring, roof] } else { vec![ring] }
+    }
+
+    /// Along a straight edge. `open`: whether it goes on a little beyond each end
+    pub(super) fn channel(&self, round: f64, open: [bool; 2]) -> Option<Exact> {
+        let Self::Along { ends, sides: [a, b] } = self else {
+            return None;
+        };
+        let out = unit(add(*a, *b));
+        let way = scale(unit(sub(ends[1], ends[0])), round);
+        let ends = [(ends[0], -1.0, open[0]), (ends[1], 1.0, open[1])].map(|(end, sign, is_open)| {
+            let more = if is_open { sign } else { 0.0 };
+            add(add(end, scale(way, more)), scale(out, AWAY * round))
+        });
+        Some(Exact::Round {
+            ends,
+            radii: [round; 2],
+            inner: 0.0,
+            open: [0.0; 2],
+        })
+    }
+
     /// What struts leave free there, for an edge of this radius. `None` where the sides are narrower than that, something else is in the way, or a support
     /// or a load is on them: `is_taken` tells where one is.
-    fn free(&self, part: &Triangles, round: f64, is_taken: &dyn Fn(Vec3) -> bool) -> Option<Vec<Exact>> {
+    pub(super) fn free(&self, part: &Triangles, round: f64, is_taken: &dyn Fn(Vec3) -> bool) -> Option<Vec<Exact>> {
         match self {
             Self::Around { center, way, radius } => {
                 let axes = across(*way);
@@ -209,21 +249,8 @@ impl InnerEdge {
                 let has_roof =
                     |k: usize| !part.contains(at(k, -SLIGHT, 1.0 + ROOF[1][1])) && !is_wall_taken(k, ROOF[1][1]);
                 (*radius > (1.0 + SLIGHT) * round && (0..places as usize).all(has_room)).then(|| {
-                    let middle = add(*center, scale(*way, (1.0 - DEEP) * round));
-                    let ring = Exact::Ring {
-                        center: middle,
-                        way: *way,
-                        radius: *radius,
-                        round,
-                    };
-                    let roof = Exact::Round {
-                        ends: ROOF.map(|[_, up]| add(middle, scale(*way, up * round))),
-                        radii: ROOF.map(|[out, _]| radius + out * round),
-                        inner: radius - round,
-                        open: [0.0; 2],
-                    };
                     let has_roof = (0..places as usize).all(has_roof);
-                    if has_roof { vec![ring, roof] } else { vec![ring] }
+                    self.ring(round, has_roof)
                 })
             }
             Self::Along { ends, sides } => {
@@ -243,20 +270,12 @@ impl InnerEdge {
                 if (0..places as usize).flat_map(on_side).any(is_taken) {
                     return None;
                 }
-                let out = unit(add(a, b));
-                let way = scale(unit(long), round);
-                let ends = [(ends[0], -1.0), (ends[1], 1.0)].map(|(end, sign)| {
-                    let beyond = add(end, add(scale(way, 0.5 * sign), scale(out, SLIGHT * round)));
-                    // Where it ends at another wall the edges of that one go on.
-                    let more = if part.contains(beyond) { 0.0 } else { sign };
-                    add(add(end, scale(way, more)), scale(out, AWAY * round))
+                // Where it ends at another wall the edges of that one go on.
+                let open = [(ends[0], -0.5), (ends[1], 0.5)].map(|(end, along)| {
+                    let beyond = add(scale(unit(long), along), scale(unit(add(a, b)), SLIGHT));
+                    !part.contains(add(end, scale(beyond, round)))
                 });
-                Some(vec![Exact::Round {
-                    ends,
-                    radii: [round; 2],
-                    inner: 0.0,
-                    open: [0.0; 2],
-                }])
+                self.channel(round, open).map(|channel| vec![channel])
             }
         }
     }
